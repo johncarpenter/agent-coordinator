@@ -1,0 +1,173 @@
+#!/bin/sh
+# coordinate — install or remove the agent coordinator in a project repository.
+# Installs package/.omp/commands/coordinate.md and package/.omp/skills/coordinator/ (plus
+# .agent-workflow.yml with --with-config). No services, global state, or hooks.
+set -eu
+
+# Resolve the real script location so a symlink on PATH works.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname -- "$self")/$link ;; esac
+done
+SRC=$(CDPATH='' cd -- "$(dirname -- "$self")/.." && pwd -P)/package
+
+usage() {
+  cat <<'EOF'
+usage: coordinate <command> [options] (--here | <project-dir>)
+
+commands:
+  install     copy the coordinator into a project (re-run to upgrade)
+      --with-config    also create .agent-workflow.yml if it does not exist
+      --force          overwrite modified files / a foreign .omp/skills/coordinator
+  uninstall   remove the installed files
+      --remove-config  also delete .agent-workflow.yml
+      --purge-state    also delete local run records (<git-common-dir>/agent-coordinator)
+  version     print the package version
+  help        show this help
+
+target:
+  --here           the git repository containing the current directory
+  <project-dir>    a repository root
+EOF
+}
+die() { printf 'coordinate: %s\n' "$*" >&2; exit 1; }
+bad_usage() { printf 'coordinate: %s\n\n' "$*" >&2; usage >&2; exit 2; }
+phys() { (CDPATH='' cd -- "$1" && pwd -P); }
+
+# Parse "--here | <dir>" plus the given allowed flags; sets TARGET and FLAGS (space-separated).
+parse_target() {
+  allowed=$1; shift
+  TARGET=''; FLAGS=' '; here=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --here) here=1 ;;
+      -h|--help) usage; exit 0 ;;
+      --*)
+        case " $allowed " in *" $1 "*) FLAGS="$FLAGS$1 " ;; *) bad_usage "unknown option: $1" ;; esac ;;
+      *) [ -z "$TARGET" ] || bad_usage "more than one project directory given"; TARGET=$1 ;;
+    esac
+    shift
+  done
+  if [ "$here" -eq 1 ]; then
+    [ -z "$TARGET" ] || bad_usage "use either --here or a project directory, not both"
+    TARGET=$(git rev-parse --show-toplevel 2>/dev/null) || die "--here: $(pwd) is not inside a git repository"
+  fi
+  [ -n "$TARGET" ] || bad_usage "missing target: pass --here or a project directory"
+  [ -d "$TARGET" ] || die "not a directory: $TARGET"
+  TARGET=$(phys "$TARGET")
+}
+has_flag() { case $FLAGS in *" $1 "*) return 0 ;; esac; return 1; }
+
+cmd_install() {
+  parse_target '--force --with-config' "$@"
+  [ -d "$SRC/.omp" ] || die "package directory not found: $SRC"
+  top=$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null) || die "$TARGET is not a git repository"
+  [ "$(phys "$top")" = "$TARGET" ] || die "install at the repository root: $top (or use --here)"
+
+  skill="$TARGET/.omp/skills/coordinator"
+  marker=$(cat "$SRC/.omp/skills/coordinator/VERSION")
+  if [ -d "$skill" ] && ! has_flag --force; then
+    case $(cat "$skill/VERSION" 2>/dev/null || :) in
+      agent-coordinator*) ;;
+      *) die ".omp/skills/coordinator exists and is not this package (use --force to replace it)" ;;
+    esac
+  fi
+
+  files=$(cd "$SRC" && find .omp -type f | LC_ALL=C sort)
+  conflicts=''
+  for f in $files; do
+    [ -e "$TARGET/$f" ] || continue
+    cmp -s "$SRC/$f" "$TARGET/$f" && continue
+    case $f in
+      .omp/skills/coordinator/*) ;;  # package-owned directory: upgrades replace it
+      *) conflicts="$conflicts $f" ;;
+    esac
+  done
+  if [ -n "$conflicts" ] && ! has_flag --force; then
+    die "refusing to overwrite modified file(s):$conflicts (use --force)"
+  fi
+
+  changed=0
+  for f in $files; do
+    if [ -e "$TARGET/$f" ] && cmp -s "$SRC/$f" "$TARGET/$f"; then continue; fi
+    mkdir -p "$(dirname -- "$TARGET/$f")"
+    cp "$SRC/$f" "$TARGET/$f"
+    changed=$((changed + 1))
+  done
+  chmod +x "$skill/scripts/coord"
+
+  # Drop files left behind by an older package version.
+  for f in $(cd "$TARGET" && find .omp/skills/coordinator -type f | LC_ALL=C sort); do
+    [ -e "$SRC/$f" ] && continue
+    rm -f -- "$TARGET/$f"
+    changed=$((changed + 1))
+  done
+  find "$skill" -depth -type d -empty -exec rmdir {} \;
+
+  if has_flag --with-config; then
+    if [ -e "$TARGET/.agent-workflow.yml" ]; then
+      printf 'coordinate: kept existing .agent-workflow.yml\n'
+    else
+      cp "$SRC/agent-workflow.example.yml" "$TARGET/.agent-workflow.yml"
+      printf 'coordinate: created .agent-workflow.yml\n'
+    fi
+  fi
+
+  if [ "$changed" -eq 0 ]; then
+    printf 'coordinate: %s already up to date in %s\n' "$marker" "$TARGET"
+  else
+    printf 'coordinate: %s installed in %s (%d file(s) written)\n' "$marker" "$TARGET" "$changed"
+  fi
+  cat <<'EOF'
+  files: .omp/commands/coordinate.md, .omp/skills/coordinator/
+  check: .omp/skills/coordinator/scripts/coord config validate
+  usage: /coordinate start <ticket-id>   (commit the files so ticket worktrees include them)
+EOF
+}
+
+cmd_uninstall() {
+  parse_target '--remove-config --purge-state' "$@"
+  skill="$TARGET/.omp/skills/coordinator"
+  cmd="$TARGET/.omp/commands/coordinate.md"
+  removed=0
+
+  if [ -d "$skill" ]; then
+    case $(cat "$skill/VERSION" 2>/dev/null || :) in
+      agent-coordinator*) rm -rf -- "$skill"; removed=$((removed + 1)) ;;
+      *) die ".omp/skills/coordinator is not this package; leaving it untouched" ;;
+    esac
+  fi
+  if [ -f "$cmd" ]; then
+    if grep -q 'skill://coordinator' "$cmd"; then rm -f -- "$cmd"; removed=$((removed + 1))
+    else printf 'coordinate: .omp/commands/coordinate.md is not this package; left in place\n' >&2
+    fi
+  fi
+  for d in "$TARGET/.omp/skills" "$TARGET/.omp/commands" "$TARGET/.omp"; do
+    [ -d "$d" ] && rmdir "$d" 2>/dev/null || :
+  done
+
+  if has_flag --remove-config && [ -f "$TARGET/.agent-workflow.yml" ]; then
+    rm -f -- "$TARGET/.agent-workflow.yml"; removed=$((removed + 1))
+  fi
+  if has_flag --purge-state; then
+    common=$(git -C "$TARGET" rev-parse --git-common-dir 2>/dev/null) || die "$TARGET is not a git repository"
+    state=$(cd -- "$TARGET" && phys "$common")/agent-coordinator
+    if [ -d "$state" ]; then rm -rf -- "$state"; removed=$((removed + 1)); fi
+  fi
+
+  if [ "$removed" -eq 0 ]; then
+    printf 'coordinate: nothing to remove in %s\n' "$TARGET"
+  else
+    printf 'coordinate: removed agent coordinator from %s\n' "$TARGET"
+  fi
+}
+
+case ${1:-} in
+  install) shift; cmd_install "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  version|--version) cat "$SRC/.omp/skills/coordinator/VERSION" ;;
+  help|-h|--help) usage ;;
+  '') usage >&2; exit 2 ;;
+  *) bad_usage "unknown command: $1" ;;
+esac

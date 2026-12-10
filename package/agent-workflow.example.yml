@@ -1,0 +1,28 @@
+# Coordinator workflow config. Every key is optional; omitted keys use the coordinator defaults.
+# Reference: .omp/skills/coordinator/references/config.md — check with:
+#   .omp/skills/coordinator/scripts/coord config validate
+# Never put credentials here.
+version: 1
+
+project:
+  linear_team: ""            # e.g. JOTIN
+  github_repository: ""      # e.g. org/repository (empty = from origin)
+  base_branch: main
+  ready_label: agent-ready
+  branch_pattern: "agent/{ticket-id}-{slug}"
+
+verification:
+  commands: []               # e.g. - pnpm lint / - pnpm test / - pnpm build
+  required_ci_checks: []
+  advisory_ci_checks: []
+  documentation: "Update docs when user-visible behavior or operations change"
+
+review:
+  greptile:
+    enabled: true
+    max_fix_cycles: 2
+
+release:
+  merge_mode: human_approval  # human_approval | auto_when_eligible
+  deployment_signal: none     # none | github_actions | github_deployments
+  deployment_target: ""

@@ -1,0 +1,39 @@
+{
+  "name": "omp-coordinator",
+  "version": "0.1.0",
+  "description": "Install the harness-led ticket coordinator (/coordinate command + skill) into a project for OMP",
+  "license": "MIT",
+  "author": "John Carpenter",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johncarpenter/agent-coordinator.git"
+  },
+  "homepage": "https://github.com/johncarpenter/agent-coordinator#readme",
+  "bugs": {
+    "url": "https://github.com/johncarpenter/agent-coordinator/issues"
+  },
+  "keywords": [
+    "omp",
+    "oh-my-pi",
+    "agent",
+    "coding-agent",
+    "spec-kit",
+    "linear",
+    "github",
+    "workflow"
+  ],
+  "bin": {
+    "coordinate": "bin/coordinate"
+  },
+  "files": [
+    "bin/",
+    "package/"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "scripts": {
+    "test": "sh tests/run.sh"
+  }
+}

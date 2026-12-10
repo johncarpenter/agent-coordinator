@@ -1,0 +1,826 @@
+#!/bin/sh
+# coord — deterministic helper for the agent coordinator skill.
+# Config validation, run records, evidence, worktrees, and gate decisions.
+# Uses only POSIX sh, awk, and git. Never contacts Linear/GitHub/review services.
+# Contract: specs/001-harness-coordinator/contracts/coord-cli.md (in the source repository).
+set -eu
+
+SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+SKILL_DIR=$(dirname -- "$SELF_DIR")
+DEFAULTS="$SKILL_DIR/defaults.yml"
+
+STAGES="intake specify clarify plan tasks analyze implement verify pr review ci merge deploy done"
+DATA_FIELDS="repository head_sha spec_dir pr_url review_score ci_status merge_sha deploy_result deploy_url"
+EVIDENCE_KINDS="tool spec check branch pr ci review decision merge deploy note"
+EVIDENCE_RESULTS="pass fail pending skipped info approved blocked"
+
+# key type arg — every key here must have a default in defaults.yml.
+SCHEMA='version int 1..1
+project.linear_team str -
+project.github_repository str -
+project.base_branch str -
+project.ready_label str -
+project.ready_states list -
+project.branch_pattern str -
+project.worktree_root str -
+project.base_update enum rebase|merge|none
+harness.spec_workflow enum speckit
+harness.constitution str -
+harness.analyze_before_implementation bool -
+harness.autonomous_decisions listenum product|architecture|security|data|migration|cost
+verification.commands list -
+verification.required_ci_checks list -
+verification.advisory_ci_checks list -
+verification.documentation str -
+review.codex.enabled bool -
+review.greptile.enabled bool -
+review.greptile.score_1_to_3 enum fix_and_rerun|human_review
+review.greptile.max_fix_cycles int 0..5
+review.greptile.score_4 enum human_review
+review.greptile.score_5 enum eligible_for_merge|human_review
+release.merge_mode enum human_approval|auto_when_eligible
+release.deployment_signal enum none|github_actions|github_deployments
+release.deployment_target str -
+capabilities listenum ticket_read|ticket_write|repo_pr|repo_checks|review_status|deployment_status'
+
+# ---------------------------------------------------------------- utilities
+
+die() { code=$1; shift; printf 'coord: %s\n' "$*" >&2; exit "$code"; }
+warn() { printf 'coord: warning: %s\n' "$*" >&2; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+in_list() { _n=$1; shift; for _x in "$@"; do [ "$_x" = "$_n" ] && return 0; done; return 1; }
+# Collapse tabs/newlines/CRs to spaces so values stay on one line.
+one_line() { printf '%s' "$1" | tr '\t\r\n' '   '; }
+phys() { (CDPATH='' cd -- "$1" 2>/dev/null && pwd -P); }
+
+SECRET_AWK='
+function secretish(v) {
+  if (match(v, /gh[pousr]_[A-Za-z0-9]+/) && RLENGTH >= 20) return 1
+  if (match(v, /github_pat_[A-Za-z0-9_]+/) && RLENGTH >= 30) return 1
+  if (match(v, /lin_api_[A-Za-z0-9]+/) && RLENGTH >= 20) return 1
+  if (match(v, /sk-[A-Za-z0-9_-]+/) && RLENGTH >= 23) return 1
+  if (match(v, /xox[abprs]-[A-Za-z0-9-]+/) && RLENGTH >= 15) return 1
+  if (match(v, /AKIA[0-9A-Z]+/) && RLENGTH >= 20) return 1
+  if (v ~ /-----BEGIN [A-Z ]*PRIVATE KEY/) return 1
+  return 0
+}'
+
+is_secret() { V=$1 awk "$SECRET_AWK"' BEGIN { exit !secretish(ENVIRON["V"]) }'; }
+reject_secret() { if is_secret "$2"; then die 1 "$1 looks like a credential; credentials must not be stored"; fi; }
+
+need_git() { git rev-parse --git-dir >/dev/null 2>&1 || die 1 "not inside a git repository"; }
+
+state_root() {
+  if [ -n "${COORD_STATE_DIR:-}" ]; then printf '%s\n' "$COORD_STATE_DIR"; return; fi
+  need_git
+  _c=$(phys "$(git rev-parse --git-common-dir)") || die 1 "cannot resolve git common dir"
+  printf '%s/agent-coordinator\n' "$_c"
+}
+
+main_checkout() {
+  _m=$(git worktree list --porcelain | awk 'NR == 1 && /^worktree / { sub(/^worktree /, ""); print; exit }')
+  phys "$_m"
+}
+
+norm_ticket() {
+  _t=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  printf '%s\n' "$_t" | grep -Eq '^[A-Z][A-Z0-9]*-[0-9]+$' || die 2 "invalid ticket id: '$1' (expected e.g. JOTIN-123)"
+  printf '%s\n' "$_t"
+}
+
+LOCK_DIR=''
+lock_state() {
+  mkdir -p "$1"
+  _n=0
+  while ! mkdir "$1/.lock" 2>/dev/null; do
+    _n=$((_n + 1))
+    [ "$_n" -ge 30 ] && die 3 "state lock busy: $1/.lock (remove it if no coord process is running)"
+    sleep 1
+  done
+  LOCK_DIR="$1/.lock"
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || :' EXIT
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || :; exit 130' INT TERM
+}
+
+# ---------------------------------------------------------------- YAML subset parser
+# Emits records: S<TAB>line<TAB>path<TAB>value | L ... item | E<TAB>line<TAB>path
+#                N<TAB>line<TAB>path (key without value) | M<TAB>line<TAB>path (mapping)
+#                !<TAB>line<TAB>message (parse error)
+YAML_AWK='
+function err(msg) { printf "!\t%d\t%s\n", NR, msg }
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function strip_comment(s,   i, c, q) {
+  q = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (q == "") {
+      if (c == "\"" || c == "\047") q = c
+      else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) return substr(s, 1, i - 1)
+    } else if (c == q) q = ""
+  }
+  return s
+}
+function scalar(v) {
+  if (v ~ /^"/) {
+    if (length(v) < 2 || v !~ /"$/) { err("unterminated double-quoted string"); return "" }
+    v = substr(v, 2, length(v) - 2); gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v); return v
+  }
+  if (v ~ /^\047/) {
+    if (length(v) < 2 || v !~ /\047$/) { err("unterminated single-quoted string"); return "" }
+    v = substr(v, 2, length(v) - 2); gsub(/\047\047/, "\047", v); return v
+  }
+  if (v ~ /^[\[\{&*|>!%@`]/) { err("unsupported YAML construct: " v); return "" }
+  return v
+}
+function clean(v) { gsub(/\t/, " ", v); return v }
+function close_top() { if (kind[sp] == "pending") printf "N\t%d\t%s\n", line[sp], pth[sp]; sp-- }
+BEGIN { sp = 0; content = 0 }
+{
+  raw = $0; sub(/\r$/, "", raw)
+  if (raw ~ /^ *\t/) { err("tab used for indentation"); next }
+  s = strip_comment(raw)
+  if (s ~ /^[ \t]*$/) next
+  if (s ~ /^---[ \t]*$/) { if (content) err("multiple YAML documents are not supported"); next }
+  if (s ~ /^\.\.\.[ \t]*$/) next
+  content = 1
+  match(s, /^ */); indent = RLENGTH
+  body = trim(substr(s, indent + 1))
+  if (body ~ /^-( |$)/) {
+    while (sp > 0 && ind[sp] > indent) close_top()
+    if (sp == 0) { err("list item without a parent key"); next }
+    if (kind[sp] == "pending") kind[sp] = "list"
+    else if (kind[sp] != "list" || empty[sp]) { err("unexpected list item under " pth[sp]); next }
+    item = trim(substr(body, 2))
+    if (item == "") { err("empty list item"); next }
+    if (item ~ /^-( |$)/) { err("nested lists are not supported"); next }
+    if (item ~ /^[A-Za-z0-9_-]+:( |$)/) { err("lists of mappings are not supported"); next }
+    printf "L\t%d\t%s\t%s\n", NR, pth[sp], clean(scalar(item))
+    next
+  }
+  if (body !~ /^[A-Za-z0-9_-]+:( |$)/) { err("expected \"key: value\""); next }
+  key = body; sub(/:.*/, "", key)
+  val = trim(substr(body, length(key) + 2))
+  while (sp > 0 && ind[sp] >= indent) close_top()
+  if (sp > 0) {
+    if (kind[sp] == "scalar") { err("unexpected indentation under " pth[sp]); next }
+    if (kind[sp] == "list") { err("mapping key inside list " pth[sp]); next }
+    if (kind[sp] == "pending") { kind[sp] = "map"; printf "M\t%d\t%s\n", line[sp], pth[sp] }
+    if (cind[sp] == "") cind[sp] = indent
+    else if (cind[sp] != indent) { err("inconsistent indentation"); next }
+    path = pth[sp] "." key
+  } else {
+    if (indent != 0) { err("inconsistent indentation"); next }
+    path = key
+  }
+  if (path in seen) { err("duplicate key " path); next }
+  seen[path] = 1
+  sp++; ind[sp] = indent; pth[sp] = path; cind[sp] = ""; line[sp] = NR; empty[sp] = 0
+  if (val == "") kind[sp] = "pending"
+  else if (val == "[]") { kind[sp] = "list"; empty[sp] = 1; printf "E\t%d\t%s\n", NR, path }
+  else { kind[sp] = "scalar"; printf "S\t%d\t%s\t%s\n", NR, path, clean(scalar(val)) }
+}
+END { while (sp > 0) close_top() }
+'
+
+# ---------------------------------------------------------------- config merge/validate
+MERGE_AWK='
+function report(src, ln, path, msg) {
+  printf "coord: %s%s: %s: %s\n", src, (ln ? ":" ln : ""), path, msg > "/dev/stderr"; nerr++
+}
+function secret_key(p,   last) {
+  last = p; sub(/.*\./, "", last); last = tolower(last)
+  return last ~ /^(token|secret|password|passwd|api_key|apikey|credential|credentials|private_key)$/ || last ~ /_(token|secret|password)$/
+}
+function under_bad(p,   q) { q = p; while (sub(/\.[^.]*$/, "", q)) if (q in bad) return 1; return 0 }
+function check_value(src, ln, path, v, t, a,   n, i, opts, lo, hi) {
+  if (secretish(v)) { report(src, ln, path, "value looks like a credential; credentials must not be stored in config"); return 0 }
+  if (t == "int") {
+    split(a, lohi, /\.\./); lo = lohi[1] + 0; hi = lohi[2] + 0
+    if (v !~ /^[0-9]+$/ || v + 0 < lo || v + 0 > hi) { report(src, ln, path, "expected an integer in " lo ".." hi ", got \"" v "\""); return 0 }
+  } else if (t == "bool") {
+    if (v != "true" && v != "false") { report(src, ln, path, "expected true or false, got \"" v "\""); return 0 }
+  } else if (t == "enum" || t == "listenum") {
+    n = split(a, opts, /\|/)
+    for (i = 1; i <= n; i++) if (opts[i] == v) return 1
+    report(src, ln, path, "expected one of " a ", got \"" v "\""); return 0
+  }
+  return 1
+}
+/^#SCHEMA$/ { sec = "schema"; next }
+/^#DEFAULTS$/ { sec = "defaults"; src = "defaults.yml"; next }
+/^#USER$/ { sec = "user"; src = cfgname; next }
+sec == "schema" {
+  split($0, f, " "); n++; order[n] = f[1]; typ[f[1]] = f[2]; arg[f[1]] = f[3]
+  p = f[1]; while (sub(/\.[^.]*$/, "", p)) ismap[p] = 1
+  next
+}
+{
+  split($0, f, "\t"); tag = f[1]; ln = f[2]; path = f[3]; val = f[4]
+  if (tag == "!") { report(src, ln, "yaml", f[3]); next }
+  if (under_bad(path)) next
+  if (!(path in typ) && !(path in ismap)) {
+    bad[path] = 1
+    if (secret_key(path)) report(src, ln, path, "looks like a credential; credentials must not be stored in config")
+    else report(src, ln, path, "unknown key")
+    next
+  }
+  if (tag == "M") { if (!(path in ismap)) report(src, ln, path, "expected a " typ[path] " value, got a mapping"); next }
+  if (path in ismap) { report(src, ln, path, "expected a mapping"); bad[path] = 1; next }
+  t = typ[path]; islist = (t == "list" || t == "listenum"); k = sec SUBSEP path
+  if (tag == "S") {
+    if (islist) { report(src, ln, path, "expected a list"); next }
+    if (path == "project.branch_pattern" && index(val, "{ticket-id}") == 0) { report(src, ln, path, "must contain {ticket-id}"); next }
+    if (check_value(src, ln, path, val, t, arg[path])) { sv[k] = val; has[k] = 1 }
+  } else if (tag == "N") {
+    if (islist) { lc[k] = 0; has[k] = 1 }
+    else if (t == "str") { sv[k] = ""; has[k] = 1 }
+    else report(src, ln, path, "missing value")
+  } else if (tag == "E") {
+    if (!islist) { report(src, ln, path, "expected a scalar value, got a list"); next }
+    lc[k] = 0; has[k] = 1
+  } else if (tag == "L") {
+    if (!islist) { report(src, ln, path, "expected a scalar value, got a list"); bad[path] = 1; next }
+    if (!(k in lc)) lc[k] = 0
+    if (check_value(src, ln, path, val, (t == "listenum" ? "listenum" : "str"), arg[path])) { lc[k]++; li[k, lc[k]] = val; has[k] = 1 }
+  }
+}
+END {
+  for (i = 1; i <= n; i++) if (!(("defaults" SUBSEP order[i]) in has)) report("defaults.yml", 0, order[i], "missing default")
+  if (nerr) exit 1
+  if (mode == "validate") { print "ok"; exit 0 }
+  for (i = 1; i <= n; i++) {
+    p = order[i]; s = (("user" SUBSEP p) in has) ? "user" : "defaults"; k = s SUBSEP p
+    if (typ[p] == "list" || typ[p] == "listenum") {
+      if (lc[k] == 0) print p "[]"
+      else for (j = 1; j <= lc[k]; j++) print p "[]=" li[k, j]
+    } else print p "=" sv[k]
+  }
+}
+'
+
+CFG_FILE_OPT=''
+config_file() {
+  if [ -n "$CFG_FILE_OPT" ]; then printf '%s\n' "$CFG_FILE_OPT"
+  elif [ -n "${COORD_CONFIG:-}" ]; then printf '%s\n' "$COORD_CONFIG"
+  else
+    _top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    printf '%s/.agent-workflow.yml\n' "$_top"
+  fi
+}
+
+config_eval() {
+  [ -f "$DEFAULTS" ] || die 1 "defaults file missing: $DEFAULTS"
+  _f=$(config_file)
+  if [ -n "$CFG_FILE_OPT" ] && [ ! -f "$_f" ]; then die 4 "config file not found: $_f"; fi
+  {
+    echo '#SCHEMA'; printf '%s\n' "$SCHEMA"
+    echo '#DEFAULTS'; awk "$YAML_AWK" "$DEFAULTS"
+    echo '#USER'; if [ -f "$_f" ]; then awk "$YAML_AWK" "$_f"; fi
+  } | awk -v mode="$1" -v cfgname="$(basename -- "$_f")" "$SECRET_AWK$MERGE_AWK"
+}
+
+CFG=''
+load_config() { [ -n "$CFG" ] || CFG=$(config_eval show) || die 1 "invalid configuration (see errors above)"; }
+cfg() { load_config; printf '%s\n' "$CFG" | K=$1 awk 'BEGIN { k = ENVIRON["K"] "=" } index($0, k) == 1 { print substr($0, length(k) + 1); exit }'; }
+cfg_list() { load_config; printf '%s\n' "$CFG" | K=$1 awk 'BEGIN { k = ENVIRON["K"] "[]=" } index($0, k) == 1 { print substr($0, length(k) + 1) }'; }
+# Literal (non-regex) replacement of every NEEDLE in TEXT.
+subst() { T=$1 N=$2 R=$3 awk 'BEGIN { t = ENVIRON["T"]; n = ENVIRON["N"]; r = ENVIRON["R"]; o = ""
+  while ((i = index(t, n)) > 0) { o = o substr(t, 1, i - 1) r; t = substr(t, i + length(n)) }
+  print o t }'; }
+
+cmd_config() {
+  _act=${1:-}; [ $# -gt 0 ] && shift
+  _k=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --file) [ $# -ge 2 ] || die 2 "--file needs a path"; CFG_FILE_OPT=$2; shift 2 ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$_k" ] || die 2 "unexpected argument: $1"; _k=$1; shift ;;
+    esac
+  done
+  case $_act in
+    validate|show) [ -z "$_k" ] || die 2 "unexpected argument: $_k"; config_eval "$_act" ;;
+    get)
+      [ -n "$_k" ] || die 2 "usage: coord config get KEY [--file F]"
+      _ty=$(printf '%s\n' "$SCHEMA" | awk -v k="$_k" '$1 == k { print $2 }')
+      [ -n "$_ty" ] || die 4 "unknown config key: $_k"
+      load_config
+      case $_ty in list*) cfg_list "$_k" ;; *) cfg "$_k" ;; esac
+      ;;
+    *) die 2 "usage: coord config validate|show|get KEY [--file F]" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- run records
+
+run_dir() { printf '%s/runs/%s\n' "$(state_root)" "$1"; }
+
+rec_get() { # file key
+  [ -f "$1" ] || return 0
+  K=$2 awk 'BEGIN { k = ENVIRON["K"] "=" } index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$1"
+}
+
+rec_put() { # file key value  (raw write; callers validate)
+  _tmp="$1.tmp.$$"
+  K=$2 V=$(one_line "$3") awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"]; done = 0 }
+    index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }' "$1" > "$_tmp"
+  mv -- "$_tmp" "$1"
+}
+
+rec_set() { rec_put "$1" "$2" "$3"; rec_put "$1" updated_at "$(now)"; }
+
+require_run() { # ticket -> sets RUN_FILE
+  RUN_FILE="$(run_dir "$1")/run.env"
+  [ -f "$RUN_FILE" ] || die 4 "no run for $1 (start one with: coord run new $1)"
+}
+
+evidence_append() { # ticket kind result summary ref
+  _ef="$(run_dir "$1")/evidence.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(now)" "$2" "$3" "$(one_line "$4")" "$(one_line "${5:-}")" >> "$_ef"
+}
+
+origin_repo() {
+  _u=$(git remote get-url origin 2>/dev/null) || return 0
+  printf '%s\n' "$_u" | sed -e 's#\.git$##' -e 's#/$##' | awk -F'[/:]' 'NF >= 2 { print $(NF - 1) "/" $NF }'
+}
+
+summarize_run() { # file
+  printf 'run_id=%s status=%s stage=%s branch=%s pr=%s\n' \
+    "$(rec_get "$1" run_id)" "$(rec_get "$1" status)" "$(rec_get "$1" stage)" \
+    "$(rec_get "$1" branch)" "$(rec_get "$1" pr_url)"
+}
+
+cmd_run_new() {
+  [ $# -ge 1 ] || die 2 "usage: coord run new TICKET [--repo OWNER/NAME] [--replace]"
+  _t=$(norm_ticket "$1"); shift
+  _repo=''; _repo_set=0; _replace=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --repo) [ $# -ge 2 ] || die 2 "--repo needs a value"; _repo=$2; _repo_set=1; shift 2 ;;
+      --replace) _replace=1; shift ;;
+      *) die 2 "unknown option: $1" ;;
+    esac
+  done
+  load_config
+  _team=$(cfg project.linear_team)
+  if [ -n "$_team" ]; then
+    _up=$(printf '%s' "$_team" | tr '[:lower:]' '[:upper:]')
+    case $_t in "$_up"-*) ;; *) die 1 "ticket $_t does not belong to project.linear_team $_up" ;; esac
+  fi
+  if [ "$_repo_set" -eq 0 ]; then
+    _repo=$(cfg project.github_repository)
+    [ -n "$_repo" ] || _repo=$(origin_repo)
+  fi
+  reject_secret repository "$_repo"
+  _root=$(state_root)
+  lock_state "$_root"
+  _d="$_root/runs/$_t"
+  if [ -f "$_d/run.env" ]; then
+    _st=$(rec_get "$_d/run.env" status)
+    if [ "$_st" != completed ]; then
+      summarize_run "$_d/run.env"
+      die 3 "$_t already has a run (status: $_st); continue it with '/coordinate resume $_t' instead of starting another"
+    fi
+    [ "$_replace" -eq 1 ] || die 3 "$_t has a completed run; pass --replace to archive it and start a new one"
+    _old=$(rec_get "$_d/run.env" run_id)
+    mkdir -p "$_root/archive"
+    mv -- "$_d" "$_root/archive/$_old"
+  fi
+  mkdir -p "$_d"
+  _ts=$(now)
+  _id="$_t-$(date -u +%Y%m%d%H%M%S)"
+  {
+    printf 'run_id=%s\n' "$_id"
+    printf 'ticket=%s\n' "$_t"
+    printf 'repository=%s\n' "$(one_line "$_repo")"
+    printf 'status=active\nstage=intake\n'
+    printf 'created_at=%s\nupdated_at=%s\n' "$_ts" "$_ts"
+    printf 'base_branch=%s\n' "$(cfg project.base_branch)"
+    printf 'review_cycles=0\n'
+  } > "$_d/run.env"
+  : > "$_d/evidence.tsv"
+  evidence_append "$_t" note info "run $_id created"
+  printf '%s\n' "$_id"
+}
+
+validate_field() { # key value
+  case $1 in
+    review_score) case $2 in 1|2|3|4|5|unavailable|'') ;; *) die 1 "review_score must be 1-5 or unavailable" ;; esac ;;
+    ci_status) case $2 in green|failing|pending|unknown|'') ;; *) die 1 "ci_status must be green|failing|pending|unknown" ;; esac ;;
+    deploy_result) case $2 in succeeded|failed|pending|not_configured|'') ;; *) die 1 "deploy_result must be succeeded|failed|pending|not_configured" ;; esac ;;
+    head_sha|merge_sha) printf '%s' "$2" | grep -Eq '^[0-9a-f]*$' || die 1 "$1 must be a hex commit SHA" ;;
+  esac
+  reject_secret "$1" "$2"
+}
+
+cmd_run_set() {
+  [ $# -ge 2 ] || die 2 "usage: coord run set TICKET FIELD=VALUE..."
+  _t=$(norm_ticket "$1"); shift
+  require_run "$_t"
+  for _kv in "$@"; do
+    case $_kv in *=*) ;; *) die 2 "expected FIELD=VALUE, got: $_kv" ;; esac
+    _k=${_kv%%=*}
+    # shellcheck disable=SC2086
+    in_list "$_k" $DATA_FIELDS || die 1 "field '$_k' cannot be set directly (settable: $DATA_FIELDS)"
+    validate_field "$_k" "${_kv#*=}"
+  done
+  for _kv in "$@"; do
+    _k=${_kv%%=*}; _v=${_kv#*=}
+    case $_k in
+      pr_url|merge_sha)
+        _cur=$(rec_get "$RUN_FILE" "$_k")
+        if [ -n "$_cur" ] && [ "$_cur" != "$_v" ]; then die 3 "$_k already recorded as $_cur; a run has exactly one"; fi ;;
+    esac
+    rec_set "$RUN_FILE" "$_k" "$_v"
+  done
+}
+
+cmd_run_stage() {
+  [ $# -eq 2 ] || die 2 "usage: coord run stage TICKET STAGE"
+  _t=$(norm_ticket "$1")
+  # shellcheck disable=SC2086
+  in_list "$2" $STAGES || die 1 "unknown stage '$2' (stages: $STAGES)"
+  require_run "$_t"
+  [ "$(rec_get "$RUN_FILE" status)" = active ] || die 3 "run is $(rec_get "$RUN_FILE" status); resume it before changing stage"
+  rec_set "$RUN_FILE" stage "$2"
+}
+
+cmd_run_pause() {
+  [ $# -ge 1 ] || die 2 "usage: coord run pause TICKET --reason R --decision D --options O --resume A"
+  _t=$(norm_ticket "$1"); shift
+  _r=''; _dd=''; _o=''; _a=''
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || die 2 "$1 needs a value"
+    case $1 in
+      --reason) _r=$2 ;; --decision) _dd=$2 ;; --options) _o=$2 ;; --resume) _a=$2 ;;
+      *) die 2 "unknown option: $1" ;;
+    esac
+    shift 2
+  done
+  [ -n "$_r" ] && [ -n "$_dd" ] && [ -n "$_o" ] && [ -n "$_a" ] || die 2 "pause requires non-empty --reason, --decision, --options and --resume"
+  for _v in "$_r" "$_dd" "$_o" "$_a"; do reject_secret "pause field" "$_v"; done
+  require_run "$_t"
+  _st=$(rec_get "$RUN_FILE" status)
+  [ "$_st" = active ] || [ "$_st" = paused ] || die 3 "cannot pause a $_st run"
+  rec_put "$RUN_FILE" pause_reason "$_r"
+  rec_put "$RUN_FILE" pending_decision "$_dd"
+  rec_put "$RUN_FILE" pause_options "$_o"
+  rec_put "$RUN_FILE" resume_action "$_a"
+  rec_set "$RUN_FILE" status paused
+  evidence_append "$_t" decision blocked "paused at $(rec_get "$RUN_FILE" stage): $_r — $_dd"
+}
+
+cmd_run_resume() {
+  [ $# -eq 1 ] || die 2 "usage: coord run resume TICKET"
+  _t=$(norm_ticket "$1"); require_run "$_t"
+  _st=$(rec_get "$RUN_FILE" status)
+  case $_st in paused|stopped) ;; active) printf 'already active\n'; return 0 ;; *) die 3 "cannot resume a $_st run" ;; esac
+  for _k in pause_reason pending_decision pause_options resume_action; do rec_put "$RUN_FILE" "$_k" ''; done
+  rec_set "$RUN_FILE" status active
+  evidence_append "$_t" decision info "resumed from $_st at $(rec_get "$RUN_FILE" stage)"
+}
+
+cmd_run_stop() {
+  [ $# -ge 1 ] || die 2 "usage: coord run stop TICKET --reason R"
+  _t=$(norm_ticket "$1"); shift
+  [ $# -eq 2 ] && [ "$1" = --reason ] && [ -n "$2" ] || die 2 "stop requires --reason R"
+  reject_secret reason "$2"
+  require_run "$_t"
+  _st=$(rec_get "$RUN_FILE" status)
+  [ "$_st" = active ] || [ "$_st" = paused ] || die 3 "cannot stop a $_st run"
+  rec_put "$RUN_FILE" stop_reason "$2"
+  rec_set "$RUN_FILE" status stopped
+  evidence_append "$_t" decision info "stopped: $2"
+}
+
+cmd_run_complete() {
+  [ $# -eq 1 ] || die 2 "usage: coord run complete TICKET"
+  _t=$(norm_ticket "$1"); require_run "$_t"
+  [ "$(rec_get "$RUN_FILE" status)" = active ] || die 3 "only an active run can be completed"
+  rec_put "$RUN_FILE" stage done
+  rec_set "$RUN_FILE" status completed
+  evidence_append "$_t" note info "run completed"
+}
+
+cmd_run_bump() {
+  [ $# -eq 1 ] || die 2 "usage: coord run bump-cycles TICKET"
+  _t=$(norm_ticket "$1"); require_run "$_t"
+  _c=$(rec_get "$RUN_FILE" review_cycles); _c=$(( ${_c:-0} + 1 ))
+  rec_set "$RUN_FILE" review_cycles "$_c"
+  printf '%s\n' "$_c"
+}
+
+cmd_run_list() {
+  _r="$(state_root)/runs"
+  [ -d "$_r" ] || return 0
+  for _f in "$_r"/*/run.env; do
+    [ -f "$_f" ] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(rec_get "$_f" ticket)" "$(rec_get "$_f" status)" \
+      "$(rec_get "$_f" stage)" "$(rec_get "$_f" branch)" "$(rec_get "$_f" updated_at)"
+  done
+}
+
+cmd_run() {
+  _act=${1:-}; [ $# -gt 0 ] && shift
+  case $_act in
+    new) cmd_run_new "$@" ;;
+    show) [ $# -eq 1 ] || die 2 "usage: coord run show TICKET"; require_run "$(norm_ticket "$1")"; cat "$RUN_FILE" ;;
+    get) [ $# -eq 2 ] || die 2 "usage: coord run get TICKET FIELD"; require_run "$(norm_ticket "$1")"; rec_get "$RUN_FILE" "$2" ;;
+    set) cmd_run_set "$@" ;;
+    stage) cmd_run_stage "$@" ;;
+    pause) cmd_run_pause "$@" ;;
+    resume) cmd_run_resume "$@" ;;
+    stop) cmd_run_stop "$@" ;;
+    complete) cmd_run_complete "$@" ;;
+    bump-cycles) cmd_run_bump "$@" ;;
+    list) cmd_run_list ;;
+    *) die 2 "usage: coord run new|show|get|set|stage|pause|resume|stop|complete|bump-cycles|list ..." ;;
+  esac
+}
+
+# ---------------------------------------------------------------- evidence
+
+cmd_evidence() {
+  _act=${1:-}; [ $# -gt 0 ] && shift
+  case $_act in
+    add)
+      [ $# -ge 4 ] && [ $# -le 5 ] || die 2 "usage: coord evidence add TICKET KIND RESULT SUMMARY [REF]"
+      _t=$(norm_ticket "$1"); require_run "$_t"
+      # shellcheck disable=SC2086
+      in_list "$2" $EVIDENCE_KINDS || die 1 "unknown kind '$2' (kinds: $EVIDENCE_KINDS)"
+      # shellcheck disable=SC2086
+      in_list "$3" $EVIDENCE_RESULTS || die 1 "unknown result '$3' (results: $EVIDENCE_RESULTS)"
+      [ -n "$4" ] || die 2 "summary must not be empty"
+      reject_secret summary "$4"; reject_secret ref "${5:-}"
+      evidence_append "$_t" "$2" "$3" "$4" "${5:-}"
+      ;;
+    list)
+      [ $# -eq 1 ] || die 2 "usage: coord evidence list TICKET"
+      _t=$(norm_ticket "$1"); require_run "$_t"
+      cat "$(run_dir "$_t")/evidence.tsv"
+      ;;
+    *) die 2 "usage: coord evidence add|list ..." ;;
+  esac
+}
+
+# ---------------------------------------------------------------- worktrees
+
+slugify() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | tr -s '-' | cut -c1-40 | sed -e 's/^-*//' -e 's/-*$//'
+}
+
+# Fails (exit 3) if another non-completed run owns this branch or worktree.
+assert_unowned() { # ticket branch worktree
+  _r="$(state_root)/runs"
+  [ -d "$_r" ] || return 0
+  for _f in "$_r"/*/run.env; do
+    [ -f "$_f" ] || continue
+    [ "$(rec_get "$_f" ticket)" = "$1" ] && continue
+    [ "$(rec_get "$_f" status)" = completed ] && continue
+    [ "$(rec_get "$_f" branch)" = "$2" ] && die 3 "branch $2 belongs to run $(rec_get "$_f" ticket)"
+    [ "$(rec_get "$_f" worktree)" = "$3" ] && die 3 "worktree $3 belongs to run $(rec_get "$_f" ticket)"
+  done
+  return 0
+}
+
+cmd_worktree_create() {
+  [ $# -ge 1 ] || die 2 "usage: coord worktree create TICKET --slug S [--base B] [--no-fetch]"
+  _t=$(norm_ticket "$1"); shift
+  _slug=''; _base=''; _fetch=1
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --slug) [ $# -ge 2 ] || die 2 "--slug needs a value"; _slug=$2; shift 2 ;;
+      --base) [ $# -ge 2 ] || die 2 "--base needs a value"; _base=$2; shift 2 ;;
+      --no-fetch) _fetch=0; shift ;;
+      *) die 2 "unknown option: $1" ;;
+    esac
+  done
+  need_git
+  require_run "$_t"
+  [ "$(rec_get "$RUN_FILE" status)" = active ] || die 3 "run is not active"
+  _existing=$(rec_get "$RUN_FILE" worktree)
+  [ -z "$_existing" ] || die 3 "run already has worktree $_existing (branch $(rec_get "$RUN_FILE" branch))"
+  load_config
+  _s=$(slugify "$_slug"); [ -n "$_s" ] || die 2 "--slug must contain letters or digits"
+  [ -n "$_base" ] || _base=$(cfg project.base_branch)
+  _tl=$(lower "$_t")
+  _br=$(subst "$(subst "$(cfg project.branch_pattern)" '{ticket-id}' "$_tl")" '{slug}' "$_s")
+  git check-ref-format --branch "$_br" >/dev/null 2>&1 || die 1 "branch_pattern produced an invalid branch name: $_br"
+  _main=$(main_checkout)
+  _rootpat=$(cfg project.worktree_root)
+  _repo=$(basename -- "$_main")
+  _root=$(subst "$_rootpat" '{repo}' "$_repo")
+  case $_root in /*) ;; *) _root="$_main/$_root" ;; esac
+  _path="$_root/$_tl"
+  git show-ref --verify --quiet "refs/heads/$_br" && die 3 "branch $_br already exists; adopt it from its worktree with 'coord worktree adopt $_t'"
+  [ ! -e "$_path" ] || die 3 "path already exists: $_path"
+  if [ "$_fetch" -eq 1 ] && git remote | grep -qx origin; then
+    git fetch --quiet origin "$_base" || warn "git fetch origin $_base failed; using local refs"
+  fi
+  if git rev-parse --verify --quiet "refs/remotes/origin/$_base" >/dev/null; then _start="origin/$_base"
+  elif git rev-parse --verify --quiet "refs/heads/$_base" >/dev/null; then _start=$_base
+  else die 4 "base branch not found: $_base"
+  fi
+  mkdir -p -- "$_root"
+  git worktree add --quiet --no-track -b "$_br" "$_path" "$_start" || die 1 "git worktree add failed"
+  _path=$(phys "$_path")
+  rec_put "$RUN_FILE" branch "$_br"
+  rec_put "$RUN_FILE" worktree "$_path"
+  rec_set "$RUN_FILE" head_sha "$(git -C "$_path" rev-parse HEAD)"
+  evidence_append "$_t" branch info "created branch $_br from $_start" "$_path"
+  printf '%s\n' "$_path"
+}
+
+cmd_worktree_adopt() {
+  [ $# -eq 1 ] || die 2 "usage: coord worktree adopt TICKET"
+  _t=$(norm_ticket "$1"); need_git; require_run "$_t"
+  [ "$(rec_get "$RUN_FILE" status)" = active ] || die 3 "run is not active"
+  _top=$(phys "$(git rev-parse --show-toplevel)")
+  _br=$(git branch --show-current)
+  [ -n "$_br" ] || die 3 "HEAD is detached; check out the ticket branch first"
+  _base=$(rec_get "$RUN_FILE" base_branch)
+  [ "$_br" != "$_base" ] || die 3 "refusing to adopt the base branch $_base; use a ticket branch"
+  _cur=$(rec_get "$RUN_FILE" worktree)
+  if [ -n "$_cur" ] && [ "$_cur" != "$_top" ]; then die 3 "run already has worktree $_cur"; fi
+  lock_state "$(state_root)"
+  assert_unowned "$_t" "$_br" "$_top"
+  rec_put "$RUN_FILE" branch "$_br"
+  rec_put "$RUN_FILE" worktree "$_top"
+  rec_set "$RUN_FILE" head_sha "$(git rev-parse HEAD)"
+  evidence_append "$_t" branch info "adopted worktree on $_br" "$_top"
+  printf '%s\n' "$_top"
+}
+
+cmd_worktree_check() {
+  [ $# -eq 1 ] || die 2 "usage: coord worktree check TICKET"
+  _t=$(norm_ticket "$1"); need_git; require_run "$_t"
+  _bad=0
+  _st=$(rec_get "$RUN_FILE" status)
+  [ "$_st" = active ] || { printf 'coord: mismatch: run status is %s, not active\n' "$_st" >&2; _bad=1; }
+  _wt=$(rec_get "$RUN_FILE" worktree); _top=$(phys "$(git rev-parse --show-toplevel)")
+  if [ -z "$_wt" ]; then printf 'coord: mismatch: no worktree recorded for %s\n' "$_t" >&2; _bad=1
+  elif [ "$_wt" != "$_top" ]; then printf 'coord: mismatch: working directory %s is not the run worktree %s\n' "$_top" "$_wt" >&2; _bad=1
+  fi
+  _br=$(rec_get "$RUN_FILE" branch); _cb=$(git branch --show-current)
+  [ "$_br" = "$_cb" ] || { printf 'coord: mismatch: current branch %s is not the run branch %s\n' "${_cb:-<detached>}" "${_br:-<none>}" >&2; _bad=1; }
+  _repo=$(rec_get "$RUN_FILE" repository)
+  if [ -n "$_repo" ]; then
+    _o=$(origin_repo)
+    if [ -z "$_o" ]; then printf 'coord: mismatch: no origin remote to confirm repository %s\n' "$_repo" >&2; _bad=1
+    elif [ "$(lower "$_o")" != "$(lower "$_repo")" ]; then printf 'coord: mismatch: origin is %s, run repository is %s\n' "$_o" "$_repo" >&2; _bad=1
+    fi
+  fi
+  [ "$_bad" -eq 0 ] || exit 1
+  rec_set "$RUN_FILE" head_sha "$(git rev-parse HEAD)"
+  printf 'ok\n'
+}
+
+cmd_worktree() {
+  _act=${1:-}; [ $# -gt 0 ] && shift
+  case $_act in
+    create) cmd_worktree_create "$@" ;;
+    adopt) cmd_worktree_adopt "$@" ;;
+    check) cmd_worktree_check "$@" ;;
+    *) die 2 "usage: coord worktree create|adopt|check TICKET ..." ;;
+  esac
+}
+
+# ---------------------------------------------------------------- decisions
+
+opt() { # name default args... -> value of --name
+  _name=$1; _def=$2; shift 2
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--$_name" ]; then [ $# -ge 2 ] || die 2 "--$_name needs a value"; printf '%s\n' "$2"; return; fi
+    shift
+  done
+  [ "$_def" != '<required>' ] || die 2 "missing --$_name"
+  printf '%s\n' "$_def"
+}
+
+is_uint() { case $1 in ''|*[!0-9]*) return 1 ;; esac; }
+
+review_token() { # score cycles(-1 = ignore limit)
+  [ "$(cfg review.greptile.enabled)" = true ] || { echo not_configured; return; }
+  case $1 in 1|2|3|4|5) ;; *) echo pause:score_unavailable; return ;; esac
+  if [ "$1" -le 3 ]; then
+    [ "$(cfg review.greptile.score_1_to_3)" = fix_and_rerun ] || { echo pause:human_review; return; }
+    if [ "$2" -ge 0 ] && [ "$2" -ge "$(cfg review.greptile.max_fix_cycles)" ]; then echo pause:fix_limit_reached; else echo fix; fi
+  elif [ "$1" -eq 4 ]; then echo pause:human_review
+  elif [ "$(cfg review.greptile.score_5)" = eligible_for_merge ]; then echo eligible
+  else echo pause:human_review
+  fi
+}
+
+cmd_decide() {
+  _act=${1:-}; [ $# -gt 0 ] && shift
+  load_config
+  case $_act in
+    review)
+      _sc=$(opt score '<required>' "$@"); _cy=$(opt cycles '<required>' "$@")
+      is_uint "$_cy" || die 2 "--cycles must be a non-negative integer"
+      review_token "$_sc" "$_cy"
+      ;;
+    ci)
+      _ck=$(opt check '<required>' "$@"); _co=$(opt conclusion '<required>' "$@")
+      _re=$(opt relation '<required>' "$@"); _pa=$(opt protection-allows '<required>' "$@")
+      case $_co in success|failure|cancelled|timed_out|pending) ;; *) die 2 "--conclusion must be success|failure|cancelled|timed_out|pending" ;; esac
+      case $_re in change|unrelated|unknown) ;; *) die 2 "--relation must be change|unrelated|unknown" ;; esac
+      case $_pa in yes|no|unknown) ;; *) die 2 "--protection-allows must be yes|no|unknown" ;; esac
+      if [ "$_co" = success ]; then echo pass
+      elif [ "$_co" = pending ]; then echo wait
+      elif [ "$_pa" = yes ] && cfg_list verification.advisory_ci_checks | grep -qxF -- "$_ck"; then echo advisory
+      elif [ "$_re" = change ]; then echo fix
+      elif [ "$_re" = unrelated ]; then echo pause:unrelated_failure
+      else echo pause:uncertain_failure
+      fi
+      ;;
+    merge)
+      _sc=$(opt score '<required>' "$@"); _g=$(opt required-checks '<required>' "$@")
+      _bc=$(opt blocking-comments '<required>' "$@"); _og=$(opt open-gates '<required>' "$@")
+      _ap=$(opt approved '<required>' "$@")
+      case $_g in green|failing|pending|unknown) ;; *) die 2 "--required-checks must be green|failing|pending|unknown" ;; esac
+      is_uint "$_bc" && is_uint "$_og" || die 2 "--blocking-comments and --open-gates must be non-negative integers"
+      case $_ap in yes|no) ;; *) die 2 "--approved must be yes|no" ;; esac
+      _greptile=$(cfg review.greptile.enabled)
+      if [ "$_g" != green ]; then echo "blocked:required_checks_$_g"
+      elif [ "$_bc" -gt 0 ]; then echo blocked:blocking_comments
+      elif [ "$_og" -gt 0 ]; then echo blocked:open_gates
+      elif [ "$_greptile" = true ] && [ "$(review_token "$_sc" -1)" != eligible ]; then echo blocked:review
+      elif [ "$_ap" = yes ]; then echo merge
+      elif [ "$(cfg release.merge_mode)" = auto_when_eligible ] && [ "$_greptile" = true ]; then echo merge
+      else echo await_approval
+      fi
+      ;;
+    *) die 2 "usage: coord decide review|ci|merge ..." ;;
+  esac
+}
+
+# ---------------------------------------------------------------- report
+
+cmd_report() {
+  [ $# -eq 1 ] || die 2 "usage: coord report TICKET"
+  _t=$(norm_ticket "$1"); require_run "$_t"
+  _f=$RUN_FILE
+  g() { _v=$(rec_get "$_f" "$1"); printf '%s' "${_v:-—}"; }
+  _st=$(rec_get "$_f" status)
+  printf '## %s — %s at %s\n\n' "$_t" "$_st" "$(g stage)"
+  printf '| Field | Value |\n|-------|-------|\n'
+  for _k in run_id repository branch worktree head_sha spec_dir pr_url; do printf '| %s | %s |\n' "$_k" "$(g "$_k")"; done
+  printf '| review | score %s, %s fix cycle(s) |\n' "$(g review_score)" "$(g review_cycles)"
+  for _k in ci_status merge_sha deploy_result deploy_url updated_at; do printf '| %s | %s |\n' "$_k" "$(g "$_k")"; done
+  if [ "$_st" = paused ]; then
+    printf '\n### Paused\n\n- **Reason**: %s\n- **Decision needed**: %s\n- **Options**: %s\n- **Resume**: `%s`\n' \
+      "$(g pause_reason)" "$(g pending_decision)" "$(g pause_options)" "$(g resume_action)"
+  fi
+  [ "$_st" = stopped ] && printf '\n**Stop reason**: %s\n' "$(g stop_reason)"
+  printf '\n### Recent evidence\n\n'
+  _ev="$(run_dir "$_t")/evidence.tsv"
+  if [ -s "$_ev" ]; then
+    tail -n 10 "$_ev" | awk -F'\t' '{ printf "- %s `%s/%s` %s%s\n", $1, $2, $3, $4, ($5 != "" ? " (" $5 ")" : "") }'
+  else
+    printf -- '- none\n'
+  fi
+  case $_st in
+    paused) _next="$(g resume_action)" ;;
+    stopped) _next="/coordinate resume $_t" ;;
+    completed) _next="none" ;;
+    *) _next="continue stage $(g stage) (if the session ended: /coordinate resume $_t)" ;;
+  esac
+  printf '\n**Next action**: %s\n' "$_next"
+}
+
+# ---------------------------------------------------------------- main
+
+usage() {
+  cat <<'EOF'
+usage: coord <command> ...
+  config validate|show [--file F] | config get KEY [--file F]
+  run new TICKET [--repo OWNER/NAME] [--replace]
+  run show|list|get|set|stage|pause|resume|stop|complete|bump-cycles ...
+  evidence add TICKET KIND RESULT SUMMARY [REF] | evidence list TICKET
+  worktree create TICKET --slug S [--base B] [--no-fetch] | worktree adopt|check TICKET
+  decide review --score S --cycles K
+  decide ci --check NAME --conclusion C --relation R --protection-allows P
+  decide merge --score S --required-checks G --blocking-comments N --open-gates M --approved A
+  report TICKET
+EOF
+}
+
+main() {
+  _cmd=${1:-}; [ $# -gt 0 ] && shift
+  case $_cmd in
+    config) cmd_config "$@" ;;
+    run) cmd_run "$@" ;;
+    evidence) cmd_evidence "$@" ;;
+    worktree) cmd_worktree "$@" ;;
+    decide) cmd_decide "$@" ;;
+    report) cmd_report "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

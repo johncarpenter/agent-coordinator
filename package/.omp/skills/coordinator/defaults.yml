@@ -1,0 +1,46 @@
+# Shared coordinator defaults. A project's .agent-workflow.yml overrides any key below.
+# Every key the coordinator understands appears here; anything else is rejected.
+version: 1
+
+project:
+  linear_team: ""
+  github_repository: ""
+  base_branch: main
+  ready_label: agent-ready
+  ready_states: []
+  branch_pattern: "agent/{ticket-id}-{slug}"
+  worktree_root: "../{repo}.worktrees"
+  base_update: rebase
+
+harness:
+  spec_workflow: speckit
+  constitution: .specify/memory/constitution.md
+  analyze_before_implementation: true
+  autonomous_decisions: []
+
+verification:
+  commands: []
+  required_ci_checks: []
+  advisory_ci_checks: []
+  documentation: ""
+
+review:
+  codex:
+    enabled: true
+  greptile:
+    enabled: true
+    score_1_to_3: fix_and_rerun
+    max_fix_cycles: 2
+    score_4: human_review
+    score_5: eligible_for_merge
+
+release:
+  merge_mode: human_approval
+  deployment_signal: none
+  deployment_target: ""
+
+capabilities:
+  - ticket_read
+  - repo_pr
+  - repo_checks
+  - review_status
