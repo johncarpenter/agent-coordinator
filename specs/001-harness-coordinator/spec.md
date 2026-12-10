@@ -204,6 +204,7 @@ A second repository with different test, check, and deployment conventions adopt
 - **FR-040**: The coordinator MUST be installable for OMP or Claude Code from one shared set of workflow instructions; the installer MUST choose the harness explicitly or by unambiguous detection, and refuse to guess otherwise.
 - **FR-041**: A repository MUST be able to select local Greptile review (`review.greptile.mode: local`), where the branch is reviewed with the user's signed-in Greptile CLI before the PR is opened and the PR receives no Greptile review; the same 1–5 score routing and fix-cycle limit apply.
 - **FR-042**: In local review mode a score MUST apply only to the commit it reviewed; merge MUST be blocked while the PR head differs from the reviewed commit.
+- **FR-043**: A repository MUST be able to use local Spec Kit feature folders as its tickets (`project.ticket_source: local`) with no ticket service: the user names a spec by folder name or a unique alias, each spec has at most one non-completed run regardless of alias, the specify stage is skipped, and no status is written back.
 
 ### Key Entities
 

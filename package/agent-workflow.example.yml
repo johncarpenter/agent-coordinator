@@ -5,6 +5,8 @@
 version: 1
 
 project:
+  ticket_source: linear      # linear | local (Spec Kit folders under local_specs_dir, no Linear)
+  local_specs_dir: specs
   linear_team: ""            # e.g. JOTIN
   github_repository: ""      # e.g. org/repository (empty = from origin)
   base_branch: main

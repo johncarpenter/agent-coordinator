@@ -78,6 +78,8 @@ invalid 'capabilities:
 invalid 'review:
   greptile:
     mode: both' 'expected one of pr|local' "unknown greptile mode"
+invalid 'project:
+  ticket_source: jira' 'expected one of linear|local' "unknown ticket source"
 invalid 'project: main' 'project: expected a mapping' "scalar where mapping expected"
 invalid 'verification:
   documentation:

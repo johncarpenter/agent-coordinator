@@ -12,6 +12,8 @@ belongs to the harness: `capabilities` names *what* is needed, never *which* MCP
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `version` | `1` | Schema version (must be 1) |
+| `project.ticket_source` | `linear` | `linear`: tickets are Linear issues. `local`: tickets are Spec Kit feature folders in this repository (no ticket service) |
+| `project.local_specs_dir` | `specs` | Where `local` specs live: `<dir>/<name>/spec.md` |
 | `project.linear_team` | `""` | Ticket prefix for this repo (e.g. `JOTIN`); other prefixes are refused |
 | `project.github_repository` | `""` | `owner/name`; empty → derived from `origin` |
 | `project.base_branch` | `main` | PR target and worktree base |
@@ -38,7 +40,7 @@ belongs to the harness: `capabilities` names *what* is needed, never *which* MCP
 | `release.merge_mode` | `human_approval` | or `auto_when_eligible` (needs Greptile 5/5 + green checks) |
 | `release.deployment_signal` | `none` | `none` \| `github_actions` \| `github_deployments` |
 | `release.deployment_target` | `""` | Workflow name or environment to observe |
-| `capabilities` | `ticket_read, repo_pr, repo_checks, review_status` | Needed capabilities: also `ticket_write`, `deployment_status`; `review_local` is added automatically in `local` mode |
+| `capabilities` | `ticket_read, repo_pr, repo_checks, review_status` | Needed capabilities: also `ticket_write`, `deployment_status`. `coord capabilities` prints the effective list: `ticket_*` dropped for `local` specs, `review_local` added for local Greptile reviews |
 
 ## Supported YAML
 
@@ -66,6 +68,16 @@ release:
   deployment_signal: github_actions
   deployment_target: deploy-production
 ```
+
+## Local Spec Kit specs instead of Linear
+
+With `project.ticket_source: local`, `/coordinate start <id>` takes a Spec Kit feature folder under
+`project.local_specs_dir` instead of a Linear issue: the full folder name (`004-billing`) or a unique
+alias — its number (`004`) or its name (`billing`). `coord spec find <id>` shows what an id
+resolves to. The coordinator skips `specify`, reuses existing `plan.md`/`tasks.md`, needs no ticket
+tools, and never writes back to the spec for status. The spec must be committed on the base branch
+so the run worktree contains it. `project.linear_team` and the ready label/states are ignored.
+A shorter branch name often reads better here: `branch_pattern: "agent/{ticket-id}"`.
 
 ## Local Greptile reviews
 

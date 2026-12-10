@@ -45,9 +45,9 @@ validation fails, show the errors and stop — do not start work on an invalid c
 
 ## Capability discovery (start and resume)
 
-Required capabilities = `$COORD config get capabilities`, plus `review_local` when
-`$COORD config get review.greptile.mode` is `local`. Map each to a tool available in this session,
-then record each choice: `$COORD evidence add T tool info "<capability> via <tool>"`.
+Required capabilities = `$COORD capabilities` (the configured list, adjusted for the ticket source
+and Greptile mode). Map each to a tool available in this session, then record each choice:
+`$COORD evidence add T tool info "<capability> via <tool>"`.
 
 | Capability | Acceptable sources |
 |------------|--------------------|
@@ -65,11 +65,19 @@ then record each choice: `$COORD evidence add T tool info "<capability> via <too
 
 ## Actions
 
-Parse the request as `<action> <ticket> [text]`. Ticket IDs look like `JOTIN-123`.
+Parse the request as `<action> <ticket> [text]`. The ticket source is
+`$COORD config get project.ticket_source`:
+
+- `linear` — ticket IDs look like `JOTIN-123`; the ticket is the Linear issue.
+- `local` — the "ticket" is a Spec Kit feature folder under `project.local_specs_dir`
+  (e.g. `specs/004-billing/`). The user may type the folder name or a unique alias (`004`,
+  `billing`); `$COORD` resolves it — always use the canonical name it reports (`run new` output,
+  `$COORD spec find <id>`). No ticket service is involved and nothing is written back.
 
 ### start
 
-1. Setup + capability discovery. Fetch the ticket via `ticket_read`.
+1. Setup + capability discovery. `linear`: fetch the ticket via `ticket_read`. `local`:
+   `$COORD spec find <id>` (exit 3 → ask which of the listed specs; exit 4 → stop: no such spec).
 2. `$COORD run new <T>` — exit 3 means a run exists: show `$COORD report <T>`, then continue as
    **resume** instead. Never pass `--replace` unless the user asks to restart a completed ticket.
 3. Follow `workflow.md` stage A (intake, readiness, repository, worktree). Before any code change,
@@ -85,7 +93,7 @@ comments. Without a ticket: `$COORD run list`.
 ### resume
 
 1. Setup + capability discovery. `$COORD run show <T>` (exit 4 → no local state: reconstruct from
-   the ticket, branch `git branch --list`, and PR search, report what you found, and ask the user to
+   the ticket or spec folder, branch `git branch --list`, and PR search, report what you found, and ask the user to
    confirm before `$COORD run new` + `$COORD worktree adopt`).
 2. Reconcile: compare recorded `stage`, `head_sha`, `pr_url`, `ci_status`, `review_score`,
    `review_sha`, `merge_sha` with live state. Report every difference. Live state wins; update the

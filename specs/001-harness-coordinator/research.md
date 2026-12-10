@@ -93,6 +93,18 @@
 - **Alternatives**: `.claude/commands/coordinate.md` (legacy format, no supporting files); a Claude
   plugin (heavier install, namespaced `/plugin:coordinate`).
 
+## R12. Local Spec Kit specs as tickets
+
+- **Decision**: `project.ticket_source: local` makes Spec Kit feature folders the tickets. IDs are folder
+  names; `coord` resolves aliases (number prefix or name suffix) to the canonical folder, preferring
+  existing runs, so duplicates are refused across aliases. No readiness status or write-back.
+  `coord capabilities` drops `ticket_*`. The skill skips `specify` and points Spec Kit at the folder via
+  `.specify/feature.json`.
+- **Rationale**: Projects that keep specs in the repo need no ticket service; resolving aliases in the
+  helper keeps duplicate detection deterministic.
+- **Alternatives**: Path arguments (long, OS-specific); frontmatter IDs (requires editing specs);
+  status write-back (user chose none).
+
 ## R8. Gate logic placement
 
 - **Decision**: Review routing, CI failure classification, and merge eligibility are computed by

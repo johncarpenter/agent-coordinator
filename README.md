@@ -50,9 +50,9 @@ Commit these files so ticket worktrees branched from the base include them. Re-r
 `coordinate install` upgrades in place; it refuses to overwrite files you modified unless you pass
 `--force`. Install one harness per repository unless you use both (OMP also loads `.claude/skills`).
 
-Requirements: `sh`, `awk`, `git` ≥ 2.20, and an agent session with a Linear integration and GitHub
-access — OMP: the built-in `github` tool, `pr://` URLs, or a GitHub MCP; Claude Code: a GitHub MCP
-or the `gh` CLI.
+Requirements: `sh`, `awk`, `git` ≥ 2.20, and an agent session with GitHub access — OMP: the
+built-in `github` tool, `pr://` URLs, or a GitHub MCP; Claude Code: a GitHub MCP or the `gh` CLI —
+plus a Linear integration unless you use local specs (below).
 
 ### Claude Code notes
 
@@ -89,6 +89,21 @@ beyond the fix budget, or the score is unavailable), CI failures are uncertain, 
 To work on several tickets at once, run one agent session per ticket worktree (Herdr works well);
 each run owns its own branch and worktree, and run state is shared across worktrees so duplicates
 are refused.
+
+## Tickets: Linear or local specs
+
+Linear is the default ticket source. For a project whose work is described in Spec Kit folders in
+the repository, set:
+
+```yaml
+project:
+  ticket_source: local
+  local_specs_dir: specs        # specs/<name>/spec.md
+```
+
+Then `/coordinate start 004-billing` (or a unique alias such as `004` or `billing`) runs that spec:
+no Linear connection is needed, `specify` is skipped, existing `plan.md`/`tasks.md` are reused, and
+nothing is written back to the spec. The spec must be committed on the base branch.
 
 ## Greptile: on the PR or local
 

@@ -15,6 +15,8 @@ multiple documents.
 | Key | Type | Default | Allowed / notes |
 |-----|------|---------|-----------------|
 | `version` | int | `1` | must be `1` |
+| `project.ticket_source` | enum | `linear` | `linear` \| `local` (Spec Kit folders as tickets) |
+| `project.local_specs_dir` | string | `specs` | Root of local specs: `<dir>/<name>/spec.md` |
 | `project.linear_team` | string | `""` | Ticket prefix expected for this repo (e.g. `JOTIN`); empty = any |
 | `project.github_repository` | string | `""` | `owner/name`; empty = derive from `origin` |
 | `project.base_branch` | string | `main` | |

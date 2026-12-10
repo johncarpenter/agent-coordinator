@@ -104,6 +104,12 @@ description: "Task list for the harness-led development coordinator"
 - [X] T036 Document the local review loop in `references/workflow.md`, `gates.md`, `config.md`
 - [X] T037 Tests: per-harness install footprint/detection/uninstall, mode config, local-mode merge decisions, `-C`, `review_sha`; smoke `/coordinate status` in OMP and Claude Code
 
+## Phase 11: Local Spec Kit specs as tickets
+
+- [X] T038 Add `project.ticket_source` (`linear|local`) and `project.local_specs_dir`; source-aware ticket resolution (aliases, duplicate-safe), `run new` spec check + `spec_dir`, `coord spec find`, `coord capabilities`
+- [X] T039 Skill/workflow: capability list from `coord capabilities`, local intake (spec folder, no readiness/write-back), skip `specify`, `.specify/feature.json`, spec-on-base check, PR spec link; config/README docs
+- [X] T040 Tests: `tests/test_local_specs.sh` (lookup, ambiguity, aliases → one run, missing spec, capabilities) and `ticket_source` enum
+
 ## Dependencies
 
 - Phase 1 → Phase 2 → all stories. US1 before US2 (shares run record). US3/US5 are documentation over US1/US2 primitives. US4 needs Phase 2 only. Phase 9 needs the package complete.

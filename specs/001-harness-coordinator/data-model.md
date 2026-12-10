@@ -12,7 +12,10 @@ agent-coordinator/
 
 ## Ticket ID
 
-- Pattern `^[A-Za-z][A-Za-z0-9]*-[0-9]+$`; normalized to upper case (`jotin-123` → `JOTIN-123`).
+- `linear` source: pattern `^[A-Za-z][A-Za-z0-9]*-[0-9]+$`; normalized to upper case (`jotin-123` → `JOTIN-123`).
+- `local` source: a Spec Kit folder name under `project.local_specs_dir` (`^[A-Za-z0-9][A-Za-z0-9._-]*$`,
+  case kept). An alias resolves, in order, to: an exact run; a unique run named `<alias>-*`/`*-<alias>`;
+  an exact spec folder; a unique spec folder named `<alias>-*`/`*-<alias>`. Several matches → exit 3.
 - Used as the run directory name; anything else is rejected (prevents path injection).
 
 ## Run record (`run.env`)

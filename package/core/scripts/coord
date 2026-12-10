@@ -16,6 +16,8 @@ EVIDENCE_RESULTS="pass fail pending skipped info approved blocked"
 
 # key type arg — every key here must have a default in defaults.yml.
 SCHEMA='version int 1..1
+project.ticket_source enum linear|local
+project.local_specs_dir str -
 project.linear_team str -
 project.github_repository str -
 project.base_branch str -
@@ -84,10 +86,48 @@ main_checkout() {
   phys "$_m"
 }
 
+# Ticket IDs. linear: JOTIN-123 (upper-cased). local: a Spec Kit feature folder name under
+# project.local_specs_dir; a unique prefix/suffix alias (004, billing) resolves to the folder
+# (004-billing), preferring existing runs, so one spec can never have two runs.
 norm_ticket() {
+  if [ "$(cfg project.ticket_source)" = local ]; then local_ticket "$1"; return; fi
   _t=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
   printf '%s\n' "$_t" | grep -Eq '^[A-Z][A-Z0-9]*-[0-9]+$' || die 2 "invalid ticket id: '$1' (expected e.g. JOTIN-123)"
   printf '%s\n' "$_t"
+}
+
+specs_root() {
+  _top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  _sd=$(cfg project.local_specs_dir)
+  case $_sd in /*) printf '%s\n' "$_sd" ;; *) printf '%s/%s\n' "$_top" "$_sd" ;; esac
+}
+
+# match_dirs ROOT ID FILE — names of ROOT's subdirectories holding FILE whose name is ID-* or *-ID.
+match_dirs() {
+  [ -d "$1" ] || return 0
+  for _md in "$1"/*/; do
+    _mn=$(basename -- "$_md")
+    [ -f "$1/$_mn/$3" ] || continue
+    case $_mn in "$2"-*|*-"$2") printf '%s\n' "$_mn" ;; esac
+  done
+}
+
+# pick_one KIND ID CANDIDATES — print the single candidate, fail on ambiguity, print nothing if none.
+pick_one() {
+  _pn=$(printf '%s\n' "$3" | grep -c . || :)
+  [ "$_pn" -eq 0 ] && return 0
+  [ "$_pn" -eq 1 ] && { printf '%s\n' "$3"; return 0; }
+  die 3 "'$2' matches several $1: $(printf '%s' "$3" | tr '\n' ' ')— use the full name"
+}
+
+local_ticket() {
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' || die 2 "invalid spec id: '$1' (use a spec folder name, e.g. 004-billing)"
+  _runs="$(state_root)/runs"
+  if [ -f "$_runs/$1/run.env" ]; then printf '%s\n' "$1"; return; fi
+  _hit=$(pick_one runs "$1" "$(match_dirs "$_runs" "$1" run.env)")
+  [ -n "$_hit" ] || { _r=$(specs_root); [ -f "$_r/$1/spec.md" ] && _hit=$1; }
+  [ -n "$_hit" ] || _hit=$(pick_one specs "$1" "$(match_dirs "$(specs_root)" "$1" spec.md)")
+  printf '%s\n' "${_hit:-$1}"
 }
 
 LOCK_DIR=''
@@ -366,10 +406,17 @@ cmd_run_new() {
     esac
   done
   load_config
-  _team=$(cfg project.linear_team)
-  if [ -n "$_team" ]; then
-    _up=$(printf '%s' "$_team" | tr '[:lower:]' '[:upper:]')
-    case $_t in "$_up"-*) ;; *) die 1 "ticket $_t does not belong to project.linear_team $_up" ;; esac
+  _spec_rel=''
+  if [ "$(cfg project.ticket_source)" = local ]; then
+    _sd=$(cfg project.local_specs_dir)
+    [ -f "$(specs_root)/$_t/spec.md" ] || die 4 "no Spec Kit spec '$_t': expected $_sd/<name>/spec.md (see 'coord spec find')"
+    _spec_rel="$_sd/$_t"
+  else
+    _team=$(cfg project.linear_team)
+    if [ -n "$_team" ]; then
+      _up=$(printf '%s' "$_team" | tr '[:lower:]' '[:upper:]')
+      case $_t in "$_up"-*) ;; *) die 1 "ticket $_t does not belong to project.linear_team $_up" ;; esac
+    fi
   fi
   if [ "$_repo_set" -eq 0 ]; then
     _repo=$(cfg project.github_repository)
@@ -401,6 +448,7 @@ cmd_run_new() {
     printf 'created_at=%s\nupdated_at=%s\n' "$_ts" "$_ts"
     printf 'base_branch=%s\n' "$(cfg project.base_branch)"
     printf 'review_cycles=0\n'
+    [ -z "$_spec_rel" ] || printf 'spec_dir=%s\n' "$_spec_rel"
   } > "$_d/run.env"
   : > "$_d/evidence.tsv"
   evidence_append "$_t" note info "run $_id created"
@@ -528,8 +576,8 @@ cmd_run() {
   _act=${1:-}; [ $# -gt 0 ] && shift
   case $_act in
     new) cmd_run_new "$@" ;;
-    show) [ $# -eq 1 ] || die 2 "usage: coord run show TICKET"; require_run "$(norm_ticket "$1")"; cat "$RUN_FILE" ;;
-    get) [ $# -eq 2 ] || die 2 "usage: coord run get TICKET FIELD"; require_run "$(norm_ticket "$1")"; rec_get "$RUN_FILE" "$2" ;;
+    show) [ $# -eq 1 ] || die 2 "usage: coord run show TICKET"; _t=$(norm_ticket "$1"); require_run "$_t"; cat "$RUN_FILE" ;;
+    get) [ $# -eq 2 ] || die 2 "usage: coord run get TICKET FIELD"; _t=$(norm_ticket "$1"); require_run "$_t"; rec_get "$RUN_FILE" "$2" ;;
     set) cmd_run_set "$@" ;;
     stage) cmd_run_stage "$@" ;;
     pause) cmd_run_pause "$@" ;;
@@ -801,13 +849,42 @@ cmd_report() {
   printf '\n**Next action**: %s\n' "$_next"
 }
 
+# ---------------------------------------------------------------- local specs & capabilities
+
+cmd_spec() {
+  [ "${1:-}" = find ] && [ $# -eq 2 ] || die 2 "usage: coord spec find ID"
+  printf '%s\n' "$2" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' || die 2 "invalid spec id: '$2'"
+  _root=$(specs_root); _sd=$(cfg project.local_specs_dir)
+  if [ -f "$_root/$2/spec.md" ]; then _n=$2
+  else _n=$(pick_one specs "$2" "$(match_dirs "$_root" "$2" spec.md)")
+  fi
+  [ -n "$_n" ] || die 4 "no Spec Kit spec matches '$2' under $_sd/"
+  printf '%s/%s\n' "$_sd" "$_n"
+}
+
+# Effective capabilities: the configured list, without ticket_* for local specs, plus review_local
+# when Greptile reviews locally.
+cmd_capabilities() {
+  [ $# -eq 0 ] || die 2 "usage: coord capabilities"
+  _src=$(cfg project.ticket_source)
+  for _c in $(cfg_list capabilities); do
+    case $_src:$_c in local:ticket_read|local:ticket_write) continue ;; esac
+    printf '%s\n' "$_c"
+  done
+  if [ "$(cfg review.greptile.enabled)" = true ] && [ "$(cfg review.greptile.mode)" = local ] \
+    && ! cfg_list capabilities | grep -qx review_local; then
+    printf 'review_local\n'
+  fi
+}
+
 # ---------------------------------------------------------------- main
 
 usage() {
   cat <<'EOF'
 usage: coord [-C DIR] <command> ...
   -C DIR   run as if started in DIR (e.g. the run worktree)
-  config validate|show [--file F] | config get KEY [--file F]
+  config validate|show [--file F] | config get KEY [--file F] | capabilities
+  spec find ID                       (local specs: print the matching spec folder)
   run new TICKET [--repo OWNER/NAME] [--replace]
   run show|list|get|set|stage|pause|resume|stop|complete|bump-cycles ...
   evidence add TICKET KIND RESULT SUMMARY [REF] | evidence list TICKET
@@ -826,8 +903,11 @@ main() {
     shift 2
   fi
   _cmd=${1:-}; [ $# -gt 0 ] && shift
+  case $_cmd in config|-h|--help|help|'') ;; *) load_config ;; esac
   case $_cmd in
     config) cmd_config "$@" ;;
+    capabilities) cmd_capabilities "$@" ;;
+    spec) cmd_spec "$@" ;;
     run) cmd_run "$@" ;;
     evidence) cmd_evidence "$@" ;;
     worktree) cmd_worktree "$@" ;;

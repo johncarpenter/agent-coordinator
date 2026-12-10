@@ -9,6 +9,10 @@ Record every observation: `$COORD evidence add T <kind> <result> "<summary>" [re
 
 1. Read the ticket: title, description, acceptance criteria, labels, state, links (PRD/design
    docs — read the linked content you can access), and comments.
+   **`ticket_source: local`**: the ticket is the spec folder (`$COORD run get T spec_dir`): read
+   `spec.md` (title, user stories, acceptance scenarios, requirements, success criteria) plus
+   `plan.md`, `tasks.md`, and other artifacts if present. There are no labels, states, comments,
+   or write-back; skip the label/state part of step 2 and every `ticket_write` step.
 2. **Readiness**: the ticket is ready when its state is in `project.ready_states` **or** it has
    `project.ready_label`. A manual `/coordinate start` may proceed without the label/state (record
    `evidence add T note info "readiness label bypassed by manual start"`), but never without
@@ -23,8 +27,11 @@ Record every observation: `$COORD evidence add T <kind> <result> "<summary>" [re
 4. **Worktree**:
    - Session already inside a prepared ticket worktree (e.g. Herdr) whose branch is not the base
      branch → `$COORD worktree adopt T`.
-   - Otherwise → `$COORD worktree create T --slug "<ticket title>"`. Exit 3 (branch/path exists)
-     → inspect it; if it belongs to this ticket, `cd` there and `adopt`; otherwise pause.
+   - Otherwise → `$COORD worktree create T --slug "<ticket or spec title>"`. Exit 3 (branch/path
+     exists) → inspect it; if it belongs to this ticket, `cd` there and `adopt`; otherwise pause.
+   - `local`: the worktree starts from the base branch, so the spec folder must exist there too. If
+     `<WT>/<spec_dir>/spec.md` is missing (spec only uncommitted, or on another branch) → pause and
+     ask the user to commit it to the base branch or say which branch to start from.
 5. `$COORD -C "$WT" worktree check T` must print `ok`.
 6. Send the **identity report** (ticket + title, repository, branch, worktree, next stage) before
    any edit. Optionally (if `ticket_write` is configured) comment on the ticket with the branch.
@@ -37,6 +44,10 @@ is authoritative: skip any Spec Kit hook or step that would create or switch git
 1. `specify` — input: ticket ID, title, description, acceptance criteria, and linked-doc summary.
    Use the constitution at `harness.constitution`. Record the feature dir:
    `$COORD run set T spec_dir=specs/<dir>`.
+   **`local`: skip `specify`** — the spec already exists. Point Spec Kit at it by setting
+   `feature_directory` in `<WT>/.specify/feature.json` to the recorded `spec_dir` (commit that file
+   only if the repository already tracks it). Reuse an existing `plan.md`/`tasks.md` instead of
+   regenerating them, but still run the material-decision check (step 3) on the plan.
 2. `clarify` — only if the spec contains `[NEEDS CLARIFICATION]` markers or open questions that
    cannot be answered from the ticket. Pause with the focused questions (≤ 3). No questions → skip
    without asking for approval.
@@ -91,8 +102,8 @@ is authoritative: skip any Spec Kit hook or step that would create or switch git
    - PR body:
 
      ```markdown
-     ## <T>: <ticket title>
-     Ticket: <ticket URL>
+     ## <T>: <ticket or spec title>
+     Ticket: <ticket URL>            (local: Spec: <link to spec.md on the branch>)
 
      ### Summary
      <what changed and why — 3-6 bullets>

@@ -49,6 +49,16 @@ Never contacts Linear/GitHub/review services; the only network operation is an o
 | `coord run complete TICKET` | `active` → `completed` |
 | `coord run list` | `TICKET<TAB>status<TAB>stage<TAB>branch<TAB>updated_at` per run |
 
+## Local specs and capabilities
+
+| Command | Behavior |
+|---------|----------|
+| `coord spec find ID` | Prints `<local_specs_dir>/<name>` for the exact or unique alias match (`<dir>/<name>/spec.md` must exist); exit 3 ambiguous (candidates listed), 4 none |
+| `coord capabilities` | Effective required capabilities: `capabilities` minus `ticket_read`/`ticket_write` when `ticket_source=local`, plus `review_local` when Greptile runs in `local` mode |
+
+With `ticket_source=local`, every `TICKET` argument is resolved as described in the data model, and
+`run new` requires the spec folder (exit 4 otherwise) and records `spec_dir`.
+
 ## Evidence
 
 | Command | Behavior |
