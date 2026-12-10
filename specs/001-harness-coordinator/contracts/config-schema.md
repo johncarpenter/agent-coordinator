@@ -33,6 +33,7 @@ multiple documents.
 | `verification.documentation` | string | `""` | Documentation expectation for implementation |
 | `review.codex.enabled` | bool | `true` | Observe Codex review comments |
 | `review.greptile.enabled` | bool | `true` | |
+| `review.greptile.mode` | enum | `pr` | `pr` (GitHub app reviews the PR) \| `local` (`greptile` CLI reviews the branch before the PR; no PR review) |
 | `review.greptile.score_1_to_3` | enum | `fix_and_rerun` | `fix_and_rerun` \| `human_review` |
 | `review.greptile.max_fix_cycles` | int | `2` | 0–5 |
 | `review.greptile.score_4` | enum | `human_review` | `human_review` |
@@ -40,7 +41,7 @@ multiple documents.
 | `release.merge_mode` | enum | `human_approval` | `human_approval` \| `auto_when_eligible` |
 | `release.deployment_signal` | enum | `none` | `none` \| `github_actions` \| `github_deployments` |
 | `release.deployment_target` | string | `""` | Workflow name or environment name to observe |
-| `capabilities` | list | `[ticket_read, repo_pr, repo_checks, review_status]` | subset of `ticket_read`, `ticket_write`, `repo_pr`, `repo_checks`, `review_status`, `deployment_status` |
+| `capabilities` | list | `[ticket_read, repo_pr, repo_checks, review_status]` | subset of `ticket_read`, `ticket_write`, `repo_pr`, `repo_checks`, `review_status`, `review_local`, `deployment_status`; `review_local` is required implicitly in `local` mode |
 
 ## Secret rejection
 

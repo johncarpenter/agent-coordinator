@@ -70,21 +70,21 @@ specs/001-harness-coordinator/
 ### Source Code (repository root)
 
 ```text
-package/                                  # exactly what `coordinate install` copies into a project
-├── .omp/
-│   ├── commands/
-│   │   └── coordinate.md                 # /coordinate entry point
-│   └── skills/
-│       └── coordinator/
-│           ├── SKILL.md                  # workflow instructions
-│           ├── VERSION                   # package marker + version
-│           ├── defaults.yml              # shared config defaults (schema source)
-│           ├── references/
-│           │   ├── workflow.md           # stage-by-stage procedure
-│           │   ├── gates.md              # pause events, review/CI/merge routing, pause format
-│           │   └── config.md             # config reference
-│           └── scripts/
-│               └── coord                 # POSIX sh helper
+package/                                  # rendered by `coordinate install --harness omp|claude`
+├── core/                                 # copied into the skill dir for every harness
+│   ├── VERSION                           # package marker + version
+│   ├── defaults.yml                      # shared config defaults (schema source)
+│   ├── references/
+│   │   ├── workflow.md                   # stage-by-stage procedure
+│   │   ├── gates.md                      # pause events, review/CI/merge routing, pause format
+│   │   └── config.md                     # config reference
+│   └── scripts/
+│       └── coord                         # POSIX sh helper
+├── skill.md                              # shared SKILL.md body (harness-neutral)
+├── harness/
+│   ├── omp/skill-header.md               # → .omp/skills/coordinator/SKILL.md header
+│   ├── omp/files/.omp/commands/coordinate.md
+│   └── claude/skill-header.md            # → .claude/skills/coordinate/SKILL.md header
 └── agent-workflow.example.yml            # starter config (installed only with --with-config)
 
 bin/

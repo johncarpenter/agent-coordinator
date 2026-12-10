@@ -96,6 +96,14 @@ description: "Task list for the harness-led development coordinator"
 - [X] T031 Run `sh tests/run.sh` and quickstart §2–§3; fix discrepancies; update quickstart to match observed behavior
 - [X] T032 Add `package.json` (`omp-coordinator`, `bin.coordinate` → `bin/coordinate`, `files`) and `tests/test_npm.sh` (version parity, pack → global install → `install --here` works)
 
+## Phase 10: Claude Code harness and local Greptile review
+
+- [X] T033 Split `package/` into `core/` (shared skill files), `skill.md` (shared body), and `harness/{omp,claude}/` headers/files; render per harness in `bin/coordinate install --harness omp|claude` with detection and refusal when ambiguous
+- [X] T034 Write `package/harness/claude/skill-header.md` (`/coordinate` skill, `$ARGUMENTS`, `${CLAUDE_SKILL_DIR}`, `allowed-tools` for the helper, worktree `/add-dir` guidance) and make `skill.md`/references harness-neutral
+- [X] T035 Add `coord -C DIR`, `review.greptile.mode` (`pr|local`), `review_local` capability, `review_sha` field, and `decide merge --reviewed-sha/--head-sha` → `blocked:review_stale`
+- [X] T036 Document the local review loop in `references/workflow.md`, `gates.md`, `config.md`
+- [X] T037 Tests: per-harness install footprint/detection/uninstall, mode config, local-mode merge decisions, `-C`, `review_sha`; smoke `/coordinate status` in OMP and Claude Code
+
 ## Dependencies
 
 - Phase 1 → Phase 2 → all stories. US1 before US2 (shares run record). US3/US5 are documentation over US1/US2 primitives. US4 needs Phase 2 only. Phase 9 needs the package complete.

@@ -10,7 +10,7 @@ SKILL_DIR=$(dirname -- "$SELF_DIR")
 DEFAULTS="$SKILL_DIR/defaults.yml"
 
 STAGES="intake specify clarify plan tasks analyze implement verify pr review ci merge deploy done"
-DATA_FIELDS="repository head_sha spec_dir pr_url review_score ci_status merge_sha deploy_result deploy_url"
+DATA_FIELDS="repository head_sha spec_dir pr_url review_score review_sha ci_status merge_sha deploy_result deploy_url"
 EVIDENCE_KINDS="tool spec check branch pr ci review decision merge deploy note"
 EVIDENCE_RESULTS="pass fail pending skipped info approved blocked"
 
@@ -34,6 +34,7 @@ verification.advisory_ci_checks list -
 verification.documentation str -
 review.codex.enabled bool -
 review.greptile.enabled bool -
+review.greptile.mode enum pr|local
 review.greptile.score_1_to_3 enum fix_and_rerun|human_review
 review.greptile.max_fix_cycles int 0..5
 review.greptile.score_4 enum human_review
@@ -41,7 +42,7 @@ review.greptile.score_5 enum eligible_for_merge|human_review
 release.merge_mode enum human_approval|auto_when_eligible
 release.deployment_signal enum none|github_actions|github_deployments
 release.deployment_target str -
-capabilities listenum ticket_read|ticket_write|repo_pr|repo_checks|review_status|deployment_status'
+capabilities listenum ticket_read|ticket_write|repo_pr|repo_checks|review_status|review_local|deployment_status'
 
 # ---------------------------------------------------------------- utilities
 
@@ -411,7 +412,7 @@ validate_field() { # key value
     review_score) case $2 in 1|2|3|4|5|unavailable|'') ;; *) die 1 "review_score must be 1-5 or unavailable" ;; esac ;;
     ci_status) case $2 in green|failing|pending|unknown|'') ;; *) die 1 "ci_status must be green|failing|pending|unknown" ;; esac ;;
     deploy_result) case $2 in succeeded|failed|pending|not_configured|'') ;; *) die 1 "deploy_result must be succeeded|failed|pending|not_configured" ;; esac ;;
-    head_sha|merge_sha) printf '%s' "$2" | grep -Eq '^[0-9a-f]*$' || die 1 "$1 must be a hex commit SHA" ;;
+    head_sha|merge_sha|review_sha) printf '%s' "$2" | grep -Eq '^[0-9a-f]*$' || die 1 "$1 must be a hex commit SHA" ;;
   esac
   reject_secret "$1" "$2"
 }
@@ -745,9 +746,17 @@ cmd_decide() {
       is_uint "$_bc" && is_uint "$_og" || die 2 "--blocking-comments and --open-gates must be non-negative integers"
       case $_ap in yes|no) ;; *) die 2 "--approved must be yes|no" ;; esac
       _greptile=$(cfg review.greptile.enabled)
+      _rs=''; _hs=''
+      if [ "$_greptile" = true ] && [ "$(cfg review.greptile.mode)" = local ]; then
+        _rs=$(opt reviewed-sha '<required>' "$@"); _hs=$(opt head-sha '<required>' "$@")
+        for _x in "$_rs" "$_hs"; do
+          printf '%s' "$_x" | grep -Eq '^[0-9a-f]{7,40}$' || die 2 "--reviewed-sha/--head-sha must be hex commit SHAs (got '$_x')"
+        done
+      fi
       if [ "$_g" != green ]; then echo "blocked:required_checks_$_g"
       elif [ "$_bc" -gt 0 ]; then echo blocked:blocking_comments
       elif [ "$_og" -gt 0 ]; then echo blocked:open_gates
+      elif [ -n "$_rs" ] && [ "$_rs" != "$_hs" ]; then echo blocked:review_stale
       elif [ "$_greptile" = true ] && [ "$(review_token "$_sc" -1)" != eligible ]; then echo blocked:review
       elif [ "$_ap" = yes ]; then echo merge
       elif [ "$(cfg release.merge_mode)" = auto_when_eligible ] && [ "$_greptile" = true ]; then echo merge
@@ -769,7 +778,7 @@ cmd_report() {
   printf '## %s — %s at %s\n\n' "$_t" "$_st" "$(g stage)"
   printf '| Field | Value |\n|-------|-------|\n'
   for _k in run_id repository branch worktree head_sha spec_dir pr_url; do printf '| %s | %s |\n' "$_k" "$(g "$_k")"; done
-  printf '| review | score %s, %s fix cycle(s) |\n' "$(g review_score)" "$(g review_cycles)"
+  printf '| review | score %s for %s, %s fix cycle(s) |\n' "$(g review_score)" "$(g review_sha)" "$(g review_cycles)"
   for _k in ci_status merge_sha deploy_result deploy_url updated_at; do printf '| %s | %s |\n' "$_k" "$(g "$_k")"; done
   if [ "$_st" = paused ]; then
     printf '\n### Paused\n\n- **Reason**: %s\n- **Decision needed**: %s\n- **Options**: %s\n- **Resume**: `%s`\n' \
@@ -796,7 +805,8 @@ cmd_report() {
 
 usage() {
   cat <<'EOF'
-usage: coord <command> ...
+usage: coord [-C DIR] <command> ...
+  -C DIR   run as if started in DIR (e.g. the run worktree)
   config validate|show [--file F] | config get KEY [--file F]
   run new TICKET [--repo OWNER/NAME] [--replace]
   run show|list|get|set|stage|pause|resume|stop|complete|bump-cycles ...
@@ -810,6 +820,11 @@ EOF
 }
 
 main() {
+  if [ "${1:-}" = -C ]; then
+    [ $# -ge 2 ] || die 2 "-C needs a directory"
+    cd -- "$2" 2>/dev/null || die 1 "cannot change to directory: $2"
+    shift 2
+  fi
   _cmd=${1:-}; [ $# -gt 0 ] && shift
   case $_cmd in
     config) cmd_config "$@" ;;

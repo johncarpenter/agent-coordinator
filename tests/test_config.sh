@@ -75,6 +75,9 @@ invalid 'project:
   branch_pattern: "agent/{slug}"' 'must contain {ticket-id}' "branch pattern without ticket"
 invalid 'capabilities:
   - linear_mcp_server' 'expected one of' "capability bound to a server name"
+invalid 'review:
+  greptile:
+    mode: both' 'expected one of pr|local' "unknown greptile mode"
 invalid 'project: main' 'project: expected a mapping' "scalar where mapping expected"
 invalid 'verification:
   documentation:
@@ -98,5 +101,18 @@ coord config get project.nope
 expect_rc 4 "unknown key lookup"
 coord config validate --file "$repo/missing.yml"
 expect_rc 4 "explicit missing file"
+
+# Local Greptile mode and its capability are accepted.
+write_cfg 'review:
+  greptile:
+    mode: local
+capabilities:
+  - ticket_read
+  - review_local'
+coord config get review.greptile.mode
+expect_out local "greptile local mode"
+rm -f "$cfgfile"
+coord config get review.greptile.mode
+expect_out pr "greptile mode defaults to pr"
 
 finish

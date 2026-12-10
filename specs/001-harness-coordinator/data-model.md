@@ -35,6 +35,7 @@ The file is parsed, never `source`d. Unknown keys are rejected on write.
 | `pr_url` | `run set` | The single PR for this run |
 | `review_score` | `run set` | Last observed Greptile score `1`–`5` or `unavailable` |
 | `review_cycles` | `run bump-cycles` | Completed automated fix cycles (integer, starts 0) |
+| `review_sha` | `run set` | Commit the recorded `review_score` belongs to (`local` Greptile mode) |
 | `ci_status` | `run set` | `green` \| `failing` \| `pending` \| `unknown` |
 | `merge_sha` | `run set` | Merge commit SHA after observed merge |
 | `deploy_result` | `run set` | `succeeded` \| `failed` \| `pending` \| `not_configured` |

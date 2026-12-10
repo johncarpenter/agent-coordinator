@@ -1,7 +1,8 @@
 #!/bin/sh
 # coordinate — install or remove the agent coordinator in a project repository.
-# Installs package/.omp/commands/coordinate.md and package/.omp/skills/coordinator/ (plus
-# .agent-workflow.yml with --with-config). No services, global state, or hooks.
+#   OMP:         .omp/commands/coordinate.md + .omp/skills/coordinator/
+#   Claude Code: .claude/skills/coordinate/
+# (plus .agent-workflow.yml with --with-config). No services, global state, or hooks.
 set -eu
 
 # Resolve the real script location so a symlink on PATH works.
@@ -11,18 +12,22 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname -- "$self")/$link ;; esac
 done
 SRC=$(CDPATH='' cd -- "$(dirname -- "$self")/.." && pwd -P)/package
+HARNESSES='omp claude'
 
 usage() {
   cat <<'EOF'
 usage: coordinate <command> [options] (--here | <project-dir>)
 
 commands:
-  install     copy the coordinator into a project (re-run to upgrade)
-      --with-config    also create .agent-workflow.yml if it does not exist
-      --force          overwrite modified files / a foreign .omp/skills/coordinator
-  uninstall   remove the installed files
-      --remove-config  also delete .agent-workflow.yml
-      --purge-state    also delete local run records (<git-common-dir>/agent-coordinator)
+  install     install the coordinator into a project (re-run to upgrade)
+      --harness omp|claude  which agent harness to install for (default: detected from an
+                            existing install, or from a .omp/ or .claude/ directory)
+      --with-config         also create .agent-workflow.yml if it does not exist
+      --force               overwrite modified files / a foreign skill of the same name
+  uninstall   remove the installed files (every harness, unless --harness is given)
+      --harness omp|claude  only remove this harness's files
+      --remove-config       also delete .agent-workflow.yml
+      --purge-state         also delete local run records (<git-common-dir>/agent-coordinator)
   version     print the package version
   help        show this help
 
@@ -35,13 +40,15 @@ die() { printf 'coordinate: %s\n' "$*" >&2; exit 1; }
 bad_usage() { printf 'coordinate: %s\n\n' "$*" >&2; usage >&2; exit 2; }
 phys() { (CDPATH='' cd -- "$1" && pwd -P); }
 
-# Parse "--here | <dir>" plus the given allowed flags; sets TARGET and FLAGS (space-separated).
+# Parse "--here | <dir>", --harness, and the given allowed flags; sets TARGET, HARNESS, FLAGS.
 parse_target() {
   allowed=$1; shift
-  TARGET=''; FLAGS=' '; here=0
+  TARGET=''; HARNESS=''; FLAGS=' '; here=0
   while [ $# -gt 0 ]; do
     case $1 in
       --here) here=1 ;;
+      --harness) [ $# -ge 2 ] || bad_usage "--harness needs omp or claude"; HARNESS=$2; shift ;;
+      --harness=*) HARNESS=${1#--harness=} ;;
       -h|--help) usage; exit 0 ;;
       --*)
         case " $allowed " in *" $1 "*) FLAGS="$FLAGS$1 " ;; *) bad_usage "unknown option: $1" ;; esac ;;
@@ -49,6 +56,7 @@ parse_target() {
     esac
     shift
   done
+  case $HARNESS in ''|omp|claude) ;; *) bad_usage "unknown harness: $HARNESS (use omp or claude)" ;; esac
   if [ "$here" -eq 1 ]; then
     [ -z "$TARGET" ] || bad_usage "use either --here or a project directory, not both"
     TARGET=$(git rev-parse --show-toplevel 2>/dev/null) || die "--here: $(pwd) is not inside a git repository"
@@ -59,28 +67,56 @@ parse_target() {
 }
 has_flag() { case $FLAGS in *" $1 "*) return 0 ;; esac; return 1; }
 
+skill_rel() { case $1 in omp) echo .omp/skills/coordinator ;; claude) echo .claude/skills/coordinate ;; esac; }
+is_ours() { case $(cat "$1/VERSION" 2>/dev/null || :) in agent-coordinator*) return 0 ;; esac; return 1; }
+installed_harnesses() { for h in $HARNESSES; do is_ours "$TARGET/$(skill_rel "$h")" && printf '%s\n' "$h"; done; return 0; }
+
+detect_harness() {
+  inst=$(installed_harnesses)
+  case $(printf '%s\n' "$inst" | grep -c .) in
+    1) printf '%s\n' "$inst"; return ;;
+    2) die "installed for both omp and claude; pass --harness omp|claude" ;;
+  esac
+  if [ -d "$TARGET/.omp" ] && [ ! -d "$TARGET/.claude" ]; then echo omp
+  elif [ -d "$TARGET/.claude" ] && [ ! -d "$TARGET/.omp" ]; then echo claude
+  else die "cannot tell which harness this project uses; pass --harness omp|claude"
+  fi
+}
+
+# Build the files for a harness under $2, laid out exactly as they land in the project.
+render() {
+  rel=$(skill_rel "$1")
+  mkdir -p "$2/$rel"
+  cp -R "$SRC/core/." "$2/$rel/"
+  cat "$SRC/harness/$1/skill-header.md" "$SRC/skill.md" > "$2/$rel/SKILL.md"
+  if [ -d "$SRC/harness/$1/files" ]; then cp -R "$SRC/harness/$1/files/." "$2/"; fi
+}
+
 cmd_install() {
   parse_target '--force --with-config' "$@"
-  [ -d "$SRC/.omp" ] || die "package directory not found: $SRC"
+  [ -d "$SRC/core" ] || die "package directory not found: $SRC"
   top=$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null) || die "$TARGET is not a git repository"
   [ "$(phys "$top")" = "$TARGET" ] || die "install at the repository root: $top (or use --here)"
+  [ -n "$HARNESS" ] || HARNESS=$(detect_harness)
 
-  skill="$TARGET/.omp/skills/coordinator"
-  marker=$(cat "$SRC/.omp/skills/coordinator/VERSION")
-  if [ -d "$skill" ] && ! has_flag --force; then
-    case $(cat "$skill/VERSION" 2>/dev/null || :) in
-      agent-coordinator*) ;;
-      *) die ".omp/skills/coordinator exists and is not this package (use --force to replace it)" ;;
-    esac
+  rel=$(skill_rel "$HARNESS")
+  skill="$TARGET/$rel"
+  marker=$(cat "$SRC/core/VERSION")
+  if [ -d "$skill" ] && ! is_ours "$skill" && ! has_flag --force; then
+    die "$rel exists and is not this package (use --force to replace it)"
   fi
 
-  files=$(cd "$SRC" && find .omp -type f | LC_ALL=C sort)
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/coordinate.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  render "$HARNESS" "$stage"
+  files=$(cd "$stage" && find . -type f | sed 's#^\./##' | LC_ALL=C sort)
+
   conflicts=''
   for f in $files; do
     [ -e "$TARGET/$f" ] || continue
-    cmp -s "$SRC/$f" "$TARGET/$f" && continue
+    cmp -s "$stage/$f" "$TARGET/$f" && continue
     case $f in
-      .omp/skills/coordinator/*) ;;  # package-owned directory: upgrades replace it
+      "$rel"/*) ;;  # package-owned directory: upgrades replace it
       *) conflicts="$conflicts $f" ;;
     esac
   done
@@ -90,16 +126,16 @@ cmd_install() {
 
   changed=0
   for f in $files; do
-    if [ -e "$TARGET/$f" ] && cmp -s "$SRC/$f" "$TARGET/$f"; then continue; fi
+    if [ -e "$TARGET/$f" ] && cmp -s "$stage/$f" "$TARGET/$f"; then continue; fi
     mkdir -p "$(dirname -- "$TARGET/$f")"
-    cp "$SRC/$f" "$TARGET/$f"
+    cp "$stage/$f" "$TARGET/$f"
     changed=$((changed + 1))
   done
   chmod +x "$skill/scripts/coord"
 
   # Drop files left behind by an older package version.
-  for f in $(cd "$TARGET" && find .omp/skills/coordinator -type f | LC_ALL=C sort); do
-    [ -e "$SRC/$f" ] && continue
+  for f in $(cd "$TARGET" && find "$rel" -type f | LC_ALL=C sort); do
+    [ -e "$stage/$f" ] && continue
     rm -f -- "$TARGET/$f"
     changed=$((changed + 1))
   done
@@ -115,36 +151,40 @@ cmd_install() {
   fi
 
   if [ "$changed" -eq 0 ]; then
-    printf 'coordinate: %s already up to date in %s\n' "$marker" "$TARGET"
+    printf 'coordinate: %s (%s) already up to date in %s\n' "$marker" "$HARNESS" "$TARGET"
   else
-    printf 'coordinate: %s installed in %s (%d file(s) written)\n' "$marker" "$TARGET" "$changed"
+    printf 'coordinate: %s (%s) installed in %s (%d file(s) written)\n' "$marker" "$HARNESS" "$TARGET" "$changed"
   fi
-  cat <<'EOF'
-  files: .omp/commands/coordinate.md, .omp/skills/coordinator/
-  check: .omp/skills/coordinator/scripts/coord config validate
-  usage: /coordinate start <ticket-id>   (commit the files so ticket worktrees include them)
-EOF
+  case $HARNESS in
+    omp) printf '  files: .omp/commands/coordinate.md, %s/\n' "$rel" ;;
+    claude) printf '  files: %s/\n' "$rel" ;;
+  esac
+  printf '  check: %s/scripts/coord config validate\n' "$rel"
+  printf '  usage: /coordinate start <ticket-id>   (commit the files so ticket worktrees include them)\n'
+  for h in $(installed_harnesses); do
+    [ "$h" = "$HARNESS" ] || printf 'coordinate: note: also installed for %s; OMP also loads .claude/skills, so keep one harness per repo unless you need both\n' "$h" >&2
+  done
 }
 
 cmd_uninstall() {
   parse_target '--remove-config --purge-state' "$@"
-  skill="$TARGET/.omp/skills/coordinator"
-  cmd="$TARGET/.omp/commands/coordinate.md"
-  removed=0
-
-  if [ -d "$skill" ]; then
-    case $(cat "$skill/VERSION" 2>/dev/null || :) in
-      agent-coordinator*) rm -rf -- "$skill"; removed=$((removed + 1)) ;;
-      *) die ".omp/skills/coordinator is not this package; leaving it untouched" ;;
-    esac
-  fi
-  if [ -f "$cmd" ]; then
-    if grep -q 'skill://coordinator' "$cmd"; then rm -f -- "$cmd"; removed=$((removed + 1))
-    else printf 'coordinate: .omp/commands/coordinate.md is not this package; left in place\n' >&2
+  removed=0; status=0
+  for h in ${HARNESS:-$HARNESSES}; do
+    rel=$(skill_rel "$h")
+    if [ -d "$TARGET/$rel" ]; then
+      if is_ours "$TARGET/$rel"; then rm -rf -- "${TARGET:?}/$rel"; removed=$((removed + 1))
+      else printf 'coordinate: %s is not this package; leaving it untouched\n' "$rel" >&2; status=1
+      fi
     fi
-  fi
-  for d in "$TARGET/.omp/skills" "$TARGET/.omp/commands" "$TARGET/.omp"; do
-    [ -d "$d" ] && rmdir "$d" 2>/dev/null || :
+    if [ "$h" = omp ] && [ -f "$TARGET/.omp/commands/coordinate.md" ]; then
+      if grep -q 'skill://coordinator' "$TARGET/.omp/commands/coordinate.md"; then
+        rm -f -- "$TARGET/.omp/commands/coordinate.md"; removed=$((removed + 1))
+      else printf 'coordinate: .omp/commands/coordinate.md is not this package; left in place\n' >&2
+      fi
+    fi
+  done
+  for d in .omp/skills .omp/commands .omp .claude/skills .claude; do
+    [ -d "$TARGET/$d" ] && rmdir "$TARGET/$d" 2>/dev/null || :
   done
 
   if has_flag --remove-config && [ -f "$TARGET/.agent-workflow.yml" ]; then
@@ -161,12 +201,13 @@ cmd_uninstall() {
   else
     printf 'coordinate: removed agent coordinator from %s\n' "$TARGET"
   fi
+  exit "$status"
 }
 
 case ${1:-} in
   install) shift; cmd_install "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
-  version|--version) cat "$SRC/.omp/skills/coordinator/VERSION" ;;
+  version|--version) cat "$SRC/core/VERSION" ;;
   help|-h|--help) usage ;;
   '') usage >&2; exit 2 ;;
   *) bad_usage "unknown command: $1" ;;

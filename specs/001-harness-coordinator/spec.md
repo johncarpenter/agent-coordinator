@@ -199,6 +199,12 @@ A second repository with different test, check, and deployment conventions adopt
 - **FR-038**: The coordinator MUST install into a project by copying a small, documented set of namespaced files, with no services, databases, global installs, or post-install hooks, and MUST refuse to overwrite differing existing files unless forced.
 - **FR-039**: Uninstalling MUST remove exactly the installed files and leave all other project files untouched; transient run state MUST never appear in the project's tracked or untracked working files.
 
+**Harnesses and local review**
+
+- **FR-040**: The coordinator MUST be installable for OMP or Claude Code from one shared set of workflow instructions; the installer MUST choose the harness explicitly or by unambiguous detection, and refuse to guess otherwise.
+- **FR-041**: A repository MUST be able to select local Greptile review (`review.greptile.mode: local`), where the branch is reviewed with the user's signed-in Greptile CLI before the PR is opened and the PR receives no Greptile review; the same 1–5 score routing and fix-cycle limit apply.
+- **FR-042**: In local review mode a score MUST apply only to the commit it reviewed; merge MUST be blocked while the PR head differs from the reviewed commit.
+
 ### Key Entities
 
 - **Ticket**: The work item in the tracker; identifier, description, acceptance criteria, labels, state, links to requirements and repository.
@@ -224,6 +230,7 @@ A second repository with different test, check, and deployment conventions adopt
 - **SC-009**: Manual coordination effort between ticket intake and merge-ready PR is reduced by at least 50% as reported by the user over the pilot.
 - **SC-010**: 0 credentials appear in project config or run records.
 - **SC-011**: Installing into, and uninstalling from, a clean repository each complete with one command and leave `git status` showing only the installed files (install) or no changes (uninstall).
+- **SC-012**: The same ticket workflow runs from `/coordinate` in both OMP and Claude Code with no change other than the install's `--harness` choice.
 
 ## Assumptions
 

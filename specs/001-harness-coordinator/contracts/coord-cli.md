@@ -6,7 +6,8 @@ Never contacts Linear/GitHub/review services; the only network operation is an o
 
 ## Conventions
 
-- Run from inside the target repository (main checkout or any worktree).
+- Run from inside the target repository (main checkout or any worktree), or pass `-C DIR` as the
+  first argument to run as if started in `DIR` (lets harnesses avoid `cd … &&` chains).
 - Config: `<worktree root>/.agent-workflow.yml` merged over `<skill dir>/defaults.yml`
   (override path with `--file` on `config` commands or `COORD_CONFIG`).
 - State root: `<git-common-dir>/agent-coordinator` (override `COORD_STATE_DIR`).
@@ -96,15 +97,17 @@ Each prints exactly one token on stdout (exit 0), using effective config.
 | R = `unrelated` | `pause:unrelated_failure` |
 | otherwise | `pause:uncertain_failure` |
 
-### `coord decide merge --score S --required-checks G --blocking-comments N --open-gates M --approved A`
+### `coord decide merge --score S --required-checks G --blocking-comments N --open-gates M --approved A [--reviewed-sha R --head-sha H]`
 
-`G` ∈ `green|failing|pending|unknown`; `A` ∈ `yes|no`.
+`G` ∈ `green|failing|pending|unknown`; `A` ∈ `yes|no`. `R`/`H` (hex SHAs) are required when
+Greptile is enabled with `review.greptile.mode=local`, and ignored otherwise.
 
 | Condition (first match) | Token |
 |-------------------------|-------|
 | G ≠ `green` | `blocked:required_checks_<G>` |
 | N > 0 | `blocked:blocking_comments` |
 | M > 0 | `blocked:open_gates` |
+| `local` mode and R ≠ H | `blocked:review_stale` |
 | greptile enabled and `decide review` (cycles ignored) ≠ `eligible` | `blocked:review` |
 | A = `yes` | `merge` |
 | `release.merge_mode=auto_when_eligible` and greptile enabled | `merge` |

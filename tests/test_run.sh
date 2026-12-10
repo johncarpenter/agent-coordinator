@@ -50,6 +50,10 @@ coord run set DEMO-1 review_score=7
 expect_rc 1 "score out of range"
 coord run set DEMO-1 ci_status=greenish
 expect_rc 1 "bad ci status"
+coord run set DEMO-1 review_sha=abc123def
+expect_rc 0 "review sha recorded"
+coord run set DEMO-1 review_sha=HEAD
+expect_rc 1 "review sha must be hex"
 coord run set DEMO-1 deploy_url=https://x?token=ghp_abcdefghijklmnopqrstuvwxyz0123
 expect_rc 1 "secret value refused"
 coord run set DEMO-1 'review_score=4' 'ci_status=nope'

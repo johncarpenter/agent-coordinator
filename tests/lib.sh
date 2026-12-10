@@ -2,7 +2,7 @@
 # Shared helpers for coordinator tests. Source from a tests/test_*.sh file.
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-COORD="$ROOT/package/.omp/skills/coordinator/scripts/coord"
+COORD="$ROOT/package/core/scripts/coord"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/coord-test.XXXXXX")
 TMP_ROOT=$(CDPATH='' cd -- "$TMP_ROOT" && pwd -P)
 trap 'rm -rf "$TMP_ROOT"' EXIT

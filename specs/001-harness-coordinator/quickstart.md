@@ -20,7 +20,7 @@ Expected: every test file reports `ok`, final line `all tests passed`, exit 0.
 
 ```sh
 tmp=$(mktemp -d) && git -C "$tmp" init -q -b main && git -C "$tmp" commit -q --allow-empty -m init
-bin/coordinate install "$tmp"
+bin/coordinate install --harness omp "$tmp"   # or --harness claude → .claude/skills/coordinate/
 git -C "$tmp" status --short        # only .omp/commands/coordinate.md and .omp/skills/coordinator/
 (cd "$tmp" && "$COORD_SRC/bin/coordinate" install --here)   # idempotent: "already up to date", exit 0
 bin/coordinate uninstall "$tmp"
@@ -30,7 +30,7 @@ git -C "$tmp" status --short        # empty
 ## 3. Helper smoke run inside the installed project
 
 ```sh
-bin/coordinate install --with-config "$tmp" && cd "$tmp"
+bin/coordinate install --harness omp --with-config "$tmp" && cd "$tmp"
 git remote add origin git@github.com:me/demo.git
 C="$PWD/.omp/skills/coordinator/scripts/coord"     # absolute: uncommitted files are not in worktrees
 $C config validate                                   # ok

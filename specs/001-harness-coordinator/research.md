@@ -73,6 +73,25 @@
   `coord decide review` takes the extracted integer.
 - **Rationale**: Works through any GitHub-capable tool; never infers a score (FR-026).
 - **Alternatives**: Greptile API (would need a credential — forbidden).
+- **Local mode**: `greptile review --json` (Greptile CLI ≥ 3.9) reviews committed changes from the
+  merge base to `HEAD` and returns `confidence` (1–5) — the same scale, so `decide review` is
+  unchanged. `greptile review status --commit <sha>` (exit 0 done, 3 running) detects an existing
+  review. The CLI uses the user's own OAuth login (`~/.greptile/auth.json`), which the coordinator
+  never reads. Because the PR is not reviewed in this mode, the score is bound to `review_sha` and
+  `decide merge` blocks (`blocked:review_stale`) when the PR head moved.
+
+## R11. Claude Code harness
+
+- **Decision**: Install as one user-invoked skill `.claude/skills/coordinate/` (folder name = `/coordinate`;
+  `disable-model-invocation: true`), rendered from the same body as the OMP skill plus a Claude-specific
+  header. The header uses `$ARGUMENTS` for the request and `${CLAUDE_SKILL_DIR}` for the helper and
+  references, and pre-approves only `Bash("${CLAUDE_SKILL_DIR}/scripts/coord" *)`.
+- **Rationale**: Claude Code merged custom commands into skills and substitutes `$ARGUMENTS` and
+  `${CLAUDE_SKILL_DIR}` in SKILL.md (code.claude.com/docs/en/skills). Observed: the `allowed-tools`
+  rule only matches when the helper is invoked as its literal quoted path, not via a shell variable or
+  `cd … &&` chain — hence the header instruction and the helper's `-C DIR` option.
+- **Alternatives**: `.claude/commands/coordinate.md` (legacy format, no supporting files); a Claude
+  plugin (heavier install, namespaced `/plugin:coordinate`).
 
 ## R8. Gate logic placement
 

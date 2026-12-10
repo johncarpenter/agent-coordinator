@@ -29,6 +29,10 @@ expect_err_has 'is not the run branch' "branch mismatch reported"
 (cd "$wt" && "$COORD" worktree check APP-1 >/dev/null 2>&1)
 RC=$?
 expect_rc 0 "check inside worktree passes"
+coord -C "$wt" worktree check APP-1
+expect_rc 0 "-C runs the check in the worktree without cd"
+coord -C "$TMP_ROOT/nope" worktree check APP-1
+expect_rc 1 "-C with a missing directory"
 git -C "$wt" checkout -q -b stray
 (cd "$wt" && "$COORD" worktree check APP-1 >/dev/null 2>"$TMP_ROOT/err")
 RC=$?; ERR=$(cat "$TMP_ROOT/err")

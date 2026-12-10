@@ -9,7 +9,7 @@ fi
 
 # One version source of truth: package.json must match the installed VERSION marker.
 pkg_version=$(awk -F'"' '$2 == "version" { print $4; exit }' "$ROOT/package.json")
-run cat "$ROOT/package/.omp/skills/coordinator/VERSION"
+run cat "$ROOT/package/core/VERSION"
 expect_out "agent-coordinator $pkg_version" "package.json version matches VERSION"
 
 # Pack exactly what would be published and install it into an isolated prefix.
@@ -21,14 +21,14 @@ expect_rc 0 "global install from tarball"
 
 proj=$(new_repo npmproj)
 mkdir -p "$proj/sub"
-(cd "$proj/sub" && "$TMP_ROOT/prefix/bin/coordinate" install --here > "$TMP_ROOT/out" 2>&1)
+(cd "$proj/sub" && "$TMP_ROOT/prefix/bin/coordinate" install --here --harness claude > "$TMP_ROOT/out" 2>&1)
 RC=$?; OUT=$(cat "$TMP_ROOT/out")
 expect_rc 0 "installed CLI runs install --here"
-run git -C "$proj" status --porcelain --untracked-files=all
-expect_out "$(cd "$ROOT/package" && find .omp -type f | LC_ALL=C sort | sed 's/^/?? /')" \
-  "npm-installed CLI writes every package file"
-expect_true '[ -x "$proj/.omp/skills/coordinator/scripts/coord" ]' "helper executable after npm strips modes"
-(cd "$proj" && .omp/skills/coordinator/scripts/coord config validate >/dev/null 2>&1)
+run sh -c "git -C '$proj' status --porcelain --untracked-files=all | LC_ALL=C sort"
+expect_out "$( { cd "$ROOT/package/core" && find . -type f | sed 's#^\./#?? .claude/skills/coordinate/#'; echo '?? .claude/skills/coordinate/SKILL.md'; } | LC_ALL=C sort)" \
+  "npm-installed CLI writes every skill file"
+expect_true '[ -x "$proj/.claude/skills/coordinate/scripts/coord" ]' "helper executable after npm strips modes"
+(cd "$proj" && .claude/skills/coordinate/scripts/coord config validate >/dev/null 2>&1)
 RC=$?
 expect_rc 0 "installed helper runs"
 

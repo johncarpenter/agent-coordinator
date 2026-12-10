@@ -17,7 +17,7 @@
 
 ## Review routing
 
-**Extracting the Greptile score** (via `review_status`):
+**Extracting the Greptile score** — `review.greptile.mode: pr` (via `review_status`):
 
 1. Find the most recent Greptile review or summary comment on the PR (author login contains
    `greptile`).
@@ -26,13 +26,22 @@
 4. Anything else — no comment, older commit, no explicit `N/5`, conflicting numbers — the score is
    `unavailable`. **Never infer a score** from tone or finding counts.
 
-`$COORD run set T review_score=<N|unavailable>` then
-`$COORD decide review --score <N|unavailable> --cycles $($COORD run get T review_cycles)`:
+**Extracting the Greptile score** — `review.greptile.mode: local` (via `review_local`):
+
+1. Use the `greptile review --json` result (or the saved review for this commit from
+   `greptile review show --json`) whose commit is the current `HEAD`.
+2. The score is its `confidence` field, an integer 1–5. Missing, non-integer, failed review, or a
+   review for another commit → `unavailable`.
+3. Record the commit with the score: `review_sha=<HEAD sha>`. The PR is not reviewed by
+   Greptile in this mode.
+
+`$COORD run set T review_score=<N|unavailable> [review_sha=<sha>]` then
+`$COORD decide review --score <N|unavailable> --cycles <review_cycles from $COORD run get T review_cycles>`:
 
 | Token | Action |
 |-------|--------|
-| `fix` | Run one fix cycle (workflow E), then re-request review (`@greptileai review` PR comment, or the repository's documented trigger) and re-evaluate |
-| `eligible` | Proceed to CI/merge |
+| `fix` | Run one fix cycle, then re-review: `pr` mode → `@greptileai review` PR comment (or the repository's documented trigger); `local` mode → commit and rerun `greptile review` |
+| `eligible` | Proceed: `local` mode → open/ready the PR; `pr` mode → CI/merge |
 | `not_configured` | Greptile disabled: rely on CI + Codex + human merge approval |
 | `pause:human_review` | Pause with: accepted findings (fixed), unresolved findings, suggested manual checks |
 | `pause:fix_limit_reached` | Pause with the remaining findings and what each cycle changed |
@@ -72,6 +81,7 @@ Never weaken/skip/delete tests, mark checks optional, or rewrite CI to get green
 
 `$COORD decide merge --score <N|unavailable> --required-checks <green|failing|pending|unknown>
 --blocking-comments <n> --open-gates <n> --approved <yes|no>`
+(`local` mode also requires `--reviewed-sha <review_sha> --head-sha <current PR head SHA>`)
 
 - `--required-checks green` only when every required check on the **current head** has concluded
   successfully (advisory ones excluded).
@@ -85,6 +95,7 @@ Never weaken/skip/delete tests, mark checks optional, or rewrite CI to get green
 | `blocked:required_checks_*` | Go back to CI handling / keep waiting |
 | `blocked:blocking_comments` | Go back to review handling |
 | `blocked:open_gates` | Resolve the open gate first |
+| `blocked:review_stale` | `local` mode: the head moved since the last local review; rerun it (workflow D step 3) |
 | `blocked:review` | Review not eligible; follow review routing |
 
 ## Pause message format

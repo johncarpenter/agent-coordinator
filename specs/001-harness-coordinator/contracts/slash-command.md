@@ -7,6 +7,11 @@
 /coordinate stop <ticket-id> [<reason>]
 ```
 
+OMP exposes this as `.omp/commands/coordinate.md` delegating to the `coordinator` skill; Claude Code
+exposes it as the user-invoked skill `.claude/skills/coordinate/` (`$ARGUMENTS` carries the request).
+Both render the same skill body; only the harness section (helper path, tool sources, time limits)
+differs.
+
 - `status` without a ticket lists all runs (`coord run list`).
 - `resume` may carry the user's decision for the pending gate (e.g. `approve`, `option B`, an answer).
 - Unknown action or missing ticket → print usage; take no action.

@@ -1,6 +1,6 @@
 # Coordinator workflow (stages A–G)
 
-`T` = ticket ID, `$COORD` = helper path from SKILL.md setup, `WT` = run worktree
+`T` = ticket ID, `$COORD` = helper path from the Harness section of SKILL.md, `WT` = run worktree
 (`$COORD run get T worktree`). After the worktree exists, run every shell command with cwd `WT`
 and edit only files under `WT`. Set the stage when entering it: `$COORD run stage T <stage>`.
 Record every observation: `$COORD evidence add T <kind> <result> "<summary>" [ref]`.
@@ -25,16 +25,14 @@ Record every observation: `$COORD evidence add T <kind> <result> "<summary>" [re
      branch → `$COORD worktree adopt T`.
    - Otherwise → `$COORD worktree create T --slug "<ticket title>"`. Exit 3 (branch/path exists)
      → inspect it; if it belongs to this ticket, `cd` there and `adopt`; otherwise pause.
-5. `cd "$WT" && $COORD worktree check T` must print `ok`.
+5. `$COORD -C "$WT" worktree check T` must print `ok`.
 6. Send the **identity report** (ticket + title, repository, branch, worktree, next stage) before
    any edit. Optionally (if `ticket_write` is configured) comment on the ticket with the branch.
 
 ## B. Spec Kit — stages `specify` → `clarify` → `plan` → `tasks` → `analyze`
 
-Run Spec Kit commands inside `WT` by reading the repository's command file
-(`.omp/commands/speckit.<name>.md`, or the harness's equivalent skill) and executing its
-instructions with the stated arguments. The run branch is authoritative: skip any Spec Kit hook or
-step that would create or switch git branches.
+Run Spec Kit commands inside `WT` the way the Harness section of SKILL.md describes. The run branch
+is authoritative: skip any Spec Kit hook or step that would create or switch git branches.
 
 1. `specify` — input: ticket ID, title, description, acceptance criteria, and linked-doc summary.
    Use the constitution at `harness.constitution`. Record the feature dir:
@@ -57,7 +55,7 @@ step that would create or switch git branches.
 - Follow repository instructions (AGENTS.md / CLAUDE.md / constitution) and project commands.
 - Update documentation per `verification.documentation`.
 - Do not touch unrelated code. If the work requires leaving the plan materially → pause.
-- Commit in coherent steps; `$COORD run set T head_sha=$(git rev-parse HEAD)`.
+- Commit in coherent steps; `$COORD run set T head_sha=<HEAD sha>` (from `git rev-parse HEAD`).
 
 ## D. Verification and PR — stages `verify` → `pr`
 
@@ -71,7 +69,22 @@ step that would create or switch git branches.
    - Conflicts: resolve only when both sides are clearly attributable to this ticket's changes;
      otherwise abort the rebase/merge and pause.
    - After updating, rerun the affected verification commands and record them.
-3. **PR (create or update — never a second one)**: look up an open PR for the run branch first.
+3. **Local Greptile review** — only when `review.greptile.mode` is `local` (stage `review`). Greptile
+   reviews committed changes from the merge base to `HEAD`, so commit everything first.
+   1. If `greptile review status --commit <HEAD sha>` exits 0, a review of this exact
+      commit already exists: take it from `greptile review show --json` (recent reviews grouped by
+      commit) instead of re-running. Exit 3 means one is still running: wait for it.
+   2. Otherwise run `GREPTILE_NO_AUTO_INSTALL=1 greptile review -b <base_branch> --json` from `WT`
+      (allow up to 10 minutes). Add `--instructions '<ticket focus>'` only if the ticket calls for it.
+      Never pass `--include` — it sends files Greptile holds back as sensitive.
+   3. Read the JSON `confidence` (integer 1–5) and the findings. Missing/non-integer → `unavailable`.
+   4. `$COORD run set T review_score=<N|unavailable> review_sha=<HEAD sha>`;
+      `$COORD evidence add T review info "greptile local <N>/5, <k> findings" <review id or link>`.
+   5. Route with `$COORD decide review` (`gates.md` → review routing). `fix` → address actionable
+      findings, commit, rerun affected verification commands, `$COORD run bump-cycles T`, and go
+      back to step 3.1. `eligible` → continue to the PR. `pause:*` → open/update the PR as a **draft**
+      (so the user can review it on GitHub), then pause with the findings.
+4. **PR (create or update — never a second one)**: look up an open PR for the run branch first.
    - Exists → update title/body; `run set T pr_url=<url>` (same URL is idempotent).
    - None → push the branch and create the PR (draft if remote CI/review should start before it is
      ready), then `run set T pr_url=<url>`; `evidence add T pr info "opened PR" <url>`.
@@ -95,13 +108,20 @@ step that would create or switch git branches.
      ### Spec artifacts
      - spec / plan / tasks: <links to files on the branch>
      ```
-4. Mark the PR ready for review when the implementation is coherent and local checks pass.
+5. Mark the PR ready for review when the implementation is coherent, local checks pass, and (in
+   `local` mode) the local review routed to `eligible` or the user approved it.
 
 ## E. Review and remediation — stage `review`
 
-Follow `gates.md` → review routing. Per fix cycle: address actionable findings, reply/resolve the
-corresponding comments, push, rerun affected checks, `$COORD run bump-cycles T`, request re-review,
-and wait for the new score.
+- **`review.greptile.mode: pr`** — Greptile reviews the PR on GitHub. Follow `gates.md` → review
+  routing. Per fix cycle: address actionable findings, reply/resolve the corresponding comments,
+  push, rerun affected checks, `$COORD run bump-cycles T`, request re-review, and wait for the new score.
+- **`review.greptile.mode: local`** — Greptile does **not** review the PR (the GitHub app may not be
+  installed). Observe Codex and human review comments only, and fix them within the ticket. Any new
+  commit on the branch after `review_sha` (review fixes, CI fixes, a base rebase) makes the local
+  score stale: repeat stage D step 3 before merging (`decide merge` returns `blocked:review_stale`
+  otherwise). Re-reviews count against the same `max_fix_cycles` budget only when they follow a
+  `fix` decision.
 
 ## F. CI — stage `ci`
 
@@ -111,7 +131,8 @@ requires) on the PR head. Classify each failure with `coord decide ci` per `gate
 
 ## G. Merge and deployment — stages `merge` → `deploy` → `done`
 
-1. Compute `coord decide merge` (`gates.md` → merge). Only `merge` permits merging.
+1. Compute `coord decide merge` (`gates.md` → merge); in `local` mode pass `--reviewed-sha` (the
+   recorded `review_sha`) and `--head-sha` (current PR head). Only `merge` permits merging.
 2. Merge via the GitHub capability; branch protection / merge queue remain authoritative — if
    GitHub refuses, record why and pause. Record `run set T merge_sha=<sha>` and evidence with the
    PR URL. Never merge twice: if `merge_sha` is set or the PR shows merged, skip to deployment.
@@ -127,6 +148,6 @@ requires) on the PR head. Classify each failure with `coord decide ci` per `gate
 
 ## Waiting
 
-When waiting for CI, review, or deployment, poll at sensible intervals (or use run-watching
-tools). If nothing new is observed after 30 minutes, pause with what was observed instead of
-guessing.
+When waiting for CI, review, or deployment, poll at sensible intervals or use run-watching /
+background commands, within the harness's command time limits (Harness section). If nothing new is
+observed after 30 minutes, pause with what was observed instead of guessing.

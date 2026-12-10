@@ -78,4 +78,26 @@ review 5 0 not_configured
 merge unavailable green 0 0 no await_approval
 merge unavailable green 0 0 yes merge
 
+# Local Greptile mode: the score must belong to the PR head.
+cat > .agent-workflow.yml <<'EOF'
+review:
+  greptile:
+    mode: local
+EOF
+a=1111111111111111111111111111111111111111
+b=2222222222222222222222222222222222222222
+review 3 0 fix
+coord decide merge --score 5 --required-checks green --blocking-comments 0 --open-gates 0 --approved yes
+expect_rc 2 "local mode requires reviewed/head sha"
+coord decide merge --score 5 --required-checks green --blocking-comments 0 --open-gates 0 --approved yes --reviewed-sha "$a" --head-sha "$a"
+expect_out merge "local review of the head"
+coord decide merge --score 5 --required-checks green --blocking-comments 0 --open-gates 0 --approved yes --reviewed-sha "$a" --head-sha "$b"
+expect_out blocked:review_stale "head moved after local review"
+coord decide merge --score 5 --required-checks failing --blocking-comments 0 --open-gates 0 --approved yes --reviewed-sha "$a" --head-sha "$b"
+expect_out blocked:required_checks_failing "failing checks reported before staleness"
+coord decide merge --score 4 --required-checks green --blocking-comments 0 --open-gates 0 --approved yes --reviewed-sha "$a" --head-sha "$a"
+expect_out blocked:review "local score 4 still blocks"
+coord decide merge --score 5 --required-checks green --blocking-comments 0 --open-gates 0 --approved yes --reviewed-sha 'HEAD' --head-sha "$a"
+expect_rc 2 "non-hex sha rejected"
+
 finish
