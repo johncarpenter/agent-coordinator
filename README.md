@@ -17,8 +17,8 @@ Get the `coordinate` command (npm package `omp-coordinator`; needs Node only on 
 runs the installer, never in your projects):
 
 ```sh
-# from GitHub
-npm install -g github:johncarpenter/agent-coordinator
+# from GitHub (npm ≥ 12 blocks git installs by default; --allow-git=all permits this one)
+npm install -g github:johncarpenter/agent-coordinator --allow-git=all
 
 # or from a clone (updates live as you pull)
 git clone https://github.com/johncarpenter/agent-coordinator.git
