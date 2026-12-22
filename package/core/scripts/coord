@@ -1,7 +1,7 @@
 #!/bin/sh
 # coord — deterministic helper for the agent coordinator skill.
 # Config validation, run records, evidence, worktrees, and gate decisions.
-# Uses only POSIX sh, awk, and git. Never contacts Linear/GitHub/review services.
+# Uses only POSIX sh, awk, and git. Never contacts Linear/Jira/GitHub/review services.
 # Contract: specs/001-harness-coordinator/contracts/coord-cli.md (in the source repository).
 set -eu
 
@@ -16,9 +16,10 @@ EVIDENCE_RESULTS="pass fail pending skipped info approved blocked"
 
 # key type arg — every key here must have a default in defaults.yml.
 SCHEMA='version int 1..1
-project.ticket_source enum linear|local
+project.ticket_source enum linear|jira|local
 project.local_specs_dir str -
 project.linear_team str -
+project.jira_project str -
 project.github_repository str -
 project.base_branch str -
 project.ready_label str -
@@ -62,6 +63,7 @@ function secretish(v) {
   if (match(v, /gh[pousr]_[A-Za-z0-9]+/) && RLENGTH >= 20) return 1
   if (match(v, /github_pat_[A-Za-z0-9_]+/) && RLENGTH >= 30) return 1
   if (match(v, /lin_api_[A-Za-z0-9]+/) && RLENGTH >= 20) return 1
+  if (match(v, /ATATT[A-Za-z0-9_=-]+/) && RLENGTH >= 20) return 1
   if (match(v, /sk-[A-Za-z0-9_-]+/) && RLENGTH >= 23) return 1
   if (match(v, /xox[abprs]-[A-Za-z0-9-]+/) && RLENGTH >= 15) return 1
   if (match(v, /AKIA[0-9A-Z]+/) && RLENGTH >= 20) return 1
@@ -86,13 +88,16 @@ main_checkout() {
   phys "$_m"
 }
 
-# Ticket IDs. linear: JOTIN-123 (upper-cased). local: a Spec Kit feature folder name under
-# project.local_specs_dir; a unique prefix/suffix alias (004, billing) resolves to the folder
-# (004-billing), preferring existing runs, so one spec can never have two runs.
+# Ticket IDs. linear: JOTIN-123; jira: PROJ-123 or MY_PROJ-123 (both upper-cased). local: a Spec
+# Kit feature folder name under project.local_specs_dir; a unique prefix/suffix alias (004,
+# billing) resolves to the folder (004-billing), preferring existing runs, so one spec can never
+# have two runs.
 norm_ticket() {
-  if [ "$(cfg project.ticket_source)" = local ]; then local_ticket "$1"; return; fi
+  _src=$(cfg project.ticket_source)
+  if [ "$_src" = local ]; then local_ticket "$1"; return; fi
   _t=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-  printf '%s\n' "$_t" | grep -Eq '^[A-Z][A-Z0-9]*-[0-9]+$' || die 2 "invalid ticket id: '$1' (expected e.g. JOTIN-123)"
+  _key='[A-Z][A-Z0-9]*'; [ "$_src" = jira ] && _key='[A-Z][A-Z0-9_]*'
+  printf '%s\n' "$_t" | grep -Eq "^$_key-[0-9]+\$" || die 2 "invalid ticket id: '$1' (expected e.g. $([ "$_src" = jira ] && echo PROJ || echo JOTIN)-123)"
   printf '%s\n' "$_t"
 }
 
@@ -412,10 +417,11 @@ cmd_run_new() {
     [ -f "$(specs_root)/$_t/spec.md" ] || die 4 "no Spec Kit spec '$_t': expected $_sd/<name>/spec.md (see 'coord spec find')"
     _spec_rel="$_sd/$_t"
   else
-    _team=$(cfg project.linear_team)
+    _tk=linear_team; [ "$(cfg project.ticket_source)" = jira ] && _tk=jira_project
+    _team=$(cfg "project.$_tk")
     if [ -n "$_team" ]; then
       _up=$(printf '%s' "$_team" | tr '[:lower:]' '[:upper:]')
-      case $_t in "$_up"-*) ;; *) die 1 "ticket $_t does not belong to project.linear_team $_up" ;; esac
+      case $_t in "$_up"-*) ;; *) die 1 "ticket $_t does not belong to project.$_tk $_up" ;; esac
     fi
   fi
   if [ "$_repo_set" -eq 0 ]; then
@@ -862,8 +868,8 @@ cmd_spec() {
   printf '%s/%s\n' "$_sd" "$_n"
 }
 
-# Effective capabilities: the configured list, without ticket_* for local specs, plus review_local
-# when Greptile reviews locally.
+# Effective capabilities: the configured list, without ticket_* for local specs (Linear and Jira
+# keep them), plus review_local when Greptile reviews locally.
 cmd_capabilities() {
   [ $# -eq 0 ] || die 2 "usage: coord capabilities"
   _src=$(cfg project.ticket_source)

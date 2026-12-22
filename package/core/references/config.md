@@ -12,13 +12,14 @@ belongs to the harness: `capabilities` names *what* is needed, never *which* MCP
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `version` | `1` | Schema version (must be 1) |
-| `project.ticket_source` | `linear` | `linear`: tickets are Linear issues. `local`: tickets are Spec Kit feature folders in this repository (no ticket service) |
+| `project.ticket_source` | `linear` | `linear`: tickets are Linear issues. `jira`: tickets are Jira issues. `local`: tickets are Spec Kit feature folders in this repository (no ticket service) |
 | `project.local_specs_dir` | `specs` | Where `local` specs live: `<dir>/<name>/spec.md` |
-| `project.linear_team` | `""` | Ticket prefix for this repo (e.g. `JOTIN`); other prefixes are refused |
+| `project.linear_team` | `""` | `linear`: ticket prefix for this repo (e.g. `JOTIN`); other prefixes are refused |
+| `project.jira_project` | `""` | `jira`: Jira project key for this repo (e.g. `PROJ`); other keys are refused |
 | `project.github_repository` | `""` | `owner/name`; empty → derived from `origin` |
 | `project.base_branch` | `main` | PR target and worktree base |
 | `project.ready_label` | `agent-ready` | Label that marks a ticket ready |
-| `project.ready_states` | `[]` | Ticket states that also count as ready |
+| `project.ready_states` | `[]` | Ticket states (Jira: status names, e.g. `Ready for Dev`) that also count as ready |
 | `project.branch_pattern` | `agent/{ticket-id}-{slug}` | Must contain `{ticket-id}`; `{slug}` = sanitized title |
 | `project.worktree_root` | `../{repo}.worktrees` | Where worktrees go; `{repo}` = main checkout dir name |
 | `project.base_update` | `rebase` | `rebase` \| `merge` \| `none` before opening/updating the PR |
@@ -40,7 +41,7 @@ belongs to the harness: `capabilities` names *what* is needed, never *which* MCP
 | `release.merge_mode` | `human_approval` | or `auto_when_eligible` (needs Greptile 5/5 + green checks) |
 | `release.deployment_signal` | `none` | `none` \| `github_actions` \| `github_deployments` |
 | `release.deployment_target` | `""` | Workflow name or environment to observe |
-| `capabilities` | `ticket_read, repo_pr, repo_checks, review_status` | Needed capabilities: also `ticket_write`, `deployment_status`. `coord capabilities` prints the effective list: `ticket_*` dropped for `local` specs, `review_local` added for local Greptile reviews |
+| `capabilities` | `ticket_read, repo_pr, repo_checks, review_status` | Needed capabilities: also `ticket_write`, `deployment_status`. `coord capabilities` prints the effective list: `ticket_*` dropped for `local` specs (kept for Linear and Jira), `review_local` added for local Greptile reviews |
 
 ## Supported YAML
 

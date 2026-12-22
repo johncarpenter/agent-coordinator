@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: Drive a Linear ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge and deployment with explicit human gates. Used by /coordinate start|status|resume|stop <ticket-id>.
+description: Drive a Linear or Jira ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge and deployment with explicit human gates. Used by /coordinate start|status|resume|stop <ticket-id>.
 ---
 
 # Coordinator

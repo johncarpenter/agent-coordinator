@@ -72,6 +72,8 @@ invalid 'project:
 invalid 'project:
   github_repository: ghp_abcdefghijklmnopqrstuvwxyz0123' 'value looks like a credential' "secret-like value"
 invalid 'project:
+  jira_project: ATATT3xFfGF0abcdefghij0123' 'value looks like a credential' "Atlassian API token value"
+invalid 'project:
   branch_pattern: "agent/{slug}"' 'must contain {ticket-id}' "branch pattern without ticket"
 invalid 'capabilities:
   - linear_mcp_server' 'expected one of' "capability bound to a server name"
@@ -79,7 +81,7 @@ invalid 'review:
   greptile:
     mode: both' 'expected one of pr|local' "unknown greptile mode"
 invalid 'project:
-  ticket_source: jira' 'expected one of linear|local' "unknown ticket source"
+  ticket_source: github' 'expected one of linear|jira|local' "unknown ticket source"
 invalid 'project: main' 'project: expected a mapping' "scalar where mapping expected"
 invalid 'verification:
   documentation:

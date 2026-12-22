@@ -25,8 +25,8 @@ References (read them as the Harness section describes, when a step needs them):
    `$COORD -C "<worktree>" worktree check <T>` before the first edit of every session and after
    every resume; on failure stop and report the mismatches.
 5. **Reconcile before mutating.** On resume or unknown state, read live ticket/branch/PR/CI/review
-   state first and report differences. Reconstruction from Linear/GitHub is read-only until the
-   user confirms.
+   state first and report differences. Reconstruction from Linear/Jira/GitHub is read-only until
+   the user confirms.
 6. **Bounded automation.** Respect `review.greptile.max_fix_cycles`. Retry safe reads at most 3×;
    retry a mutation at most once and only after re-reading current state.
 7. **Scope.** Implement the ticket only. No unrelated cleanup. Never weaken or delete tests, change
@@ -51,7 +51,7 @@ and Greptile mode). Map each to a tool available in this session, then record ea
 
 | Capability | Acceptable sources |
 |------------|--------------------|
-| `ticket_read` / `ticket_write` | A connected Linear MCP tool (get/update issue, comment) |
+| `ticket_read` / `ticket_write` | `linear`: a connected Linear MCP tool. `jira`: a connected Jira/Atlassian MCP tool or a signed-in Jira CLI (get issue, add comment) |
 | `repo_pr`, `repo_checks` | The GitHub sources listed in the Harness section |
 | `review_status` | PR reviews/comments/checks via the GitHub capability, or a Greptile MCP |
 | `review_local` | The `greptile` CLI, signed in (`greptile review status` must not report "not signed in") |
@@ -69,6 +69,9 @@ Parse the request as `<action> <ticket> [text]`. The ticket source is
 `$COORD config get project.ticket_source`:
 
 - `linear` — ticket IDs look like `JOTIN-123`; the ticket is the Linear issue.
+- `jira` — ticket IDs are Jira issue keys like `PROJ-123` (keys may contain `_`); the ticket is
+  the Jira issue. Use the Jira integration for the configured site; if several Jira sites are
+  connected and it is unclear which, ask.
 - `local` — the "ticket" is a Spec Kit feature folder under `project.local_specs_dir`
   (e.g. `specs/004-billing/`). The user may type the folder name or a unique alias (`004`,
   `billing`); `$COORD` resolves it — always use the canonical name it reports (`run new` output,
@@ -76,7 +79,7 @@ Parse the request as `<action> <ticket> [text]`. The ticket source is
 
 ### start
 
-1. Setup + capability discovery. `linear`: fetch the ticket via `ticket_read`. `local`:
+1. Setup + capability discovery. `linear`/`jira`: fetch the ticket via `ticket_read`. `local`:
    `$COORD spec find <id>` (exit 3 → ask which of the listed specs; exit 4 → stop: no such spec).
 2. `$COORD run new <T>` — exit 3 means a run exists: show `$COORD report <T>`, then continue as
    **resume** instead. Never pass `--replace` unless the user asks to restart a completed ticket.

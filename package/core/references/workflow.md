@@ -13,6 +13,10 @@ Record every observation: `$COORD evidence add T <kind> <result> "<summary>" [re
    `spec.md` (title, user stories, acceptance scenarios, requirements, success criteria) plus
    `plan.md`, `tasks.md`, and other artifacts if present. There are no labels, states, comments,
    or write-back; skip the label/state part of step 2 and every `ticket_write` step.
+   **`ticket_source: jira`**: the ticket is the Jira issue: summary, description, acceptance
+   criteria (description section or custom field), labels, status, issue links, remote links, and
+   comments. Prefer a rendered/Markdown view of rich text; otherwise interpret Atlassian Document
+   Format or wiki markup yourself. Readiness uses the issue's labels and its status name.
 2. **Readiness**: the ticket is ready when its state is in `project.ready_states` **or** it has
    `project.ready_label`. A manual `/coordinate start` may proceed without the label/state (record
    `evidence add T note info "readiness label bypassed by manual start"`), but never without
@@ -154,7 +158,8 @@ requires) on the PR head. Classify each failure with `coord decide ci` per `gate
      `release.deployment_target`.
    - Record `deploy_result` and `deploy_url` from what you observed. Failure, or a deployment step
      waiting for an approval the user has not granted → pause.
-4. Optionally comment the outcome on the ticket (`ticket_write`). `$COORD run complete T`, then
+4. Optionally comment the outcome on the ticket (`ticket_write`). Write-back is comments only —
+   never change a Linear state or perform a Jira status transition. `$COORD run complete T`, then
    finish with the report.
 
 ## Waiting
