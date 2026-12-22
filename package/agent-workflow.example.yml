@@ -5,9 +5,10 @@
 version: 1
 
 project:
-  ticket_source: linear      # linear | local (Spec Kit folders under local_specs_dir, no Linear)
+  ticket_source: linear      # linear | jira | local (Spec Kit folders under local_specs_dir, no ticket service)
   local_specs_dir: specs
-  linear_team: ""            # e.g. JOTIN
+  linear_team: ""            # linear: e.g. JOTIN
+  jira_project: ""           # jira: e.g. PROJ
   github_repository: ""      # e.g. org/repository (empty = from origin)
   base_branch: main
   ready_label: agent-ready

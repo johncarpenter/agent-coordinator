@@ -3,12 +3,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A harness-led workflow for coding agents — **OMP** (oh-my-pi) and **Claude Code** — that takes a
-Linear ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge, and
-deployment, pausing for human judgment at defined gates.
+Linear or Jira ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge,
+and deployment, pausing for human judgment at defined gates.
 
 It is not a service. It is a slash command/skill that tells the agent what to do, and a small
 POSIX shell helper for the deterministic parts (config validation, run records, worktrees, gate
-decisions). Linear, GitHub, and review tools are used through the integrations already connected
+decisions). Linear, Jira, GitHub, and review tools are used through the integrations already connected
 to your agent session; the coordinator never asks for or stores credentials.
 
 ## Install
@@ -52,7 +52,7 @@ Commit these files so ticket worktrees branched from the base include them. Re-r
 
 Requirements: `sh`, `awk`, `git` ≥ 2.20, and an agent session with GitHub access — OMP: the
 built-in `github` tool, `pr://` URLs, or a GitHub MCP; Claude Code: a GitHub MCP or the `gh` CLI —
-plus a Linear integration unless you use local specs (below).
+plus a Linear or Jira integration unless you use local specs (below).
 
 ### Claude Code notes
 
@@ -90,10 +90,23 @@ To work on several tickets at once, run one agent session per ticket worktree (H
 each run owns its own branch and worktree, and run state is shared across worktrees so duplicates
 are refused.
 
-## Tickets: Linear or local specs
+## Tickets: Linear, Jira, or local specs
 
-Linear is the default ticket source. For a project whose work is described in Spec Kit folders in
-the repository, set:
+Linear is the default ticket source. For Jira, connect a Jira integration to your agent session
+(e.g. the Atlassian MCP) and set:
+
+```yaml
+project:
+  ticket_source: jira
+  jira_project: PROJ            # optional: refuse keys from other projects
+  ready_states: [Ready for Dev] # optional: Jira statuses that count as ready
+```
+
+Then `/coordinate start PROJ-123` works exactly as for a Linear ticket: the issue is read through
+your Jira integration, and the optional `ticket_write` capability adds branch/outcome comments
+(never status transitions).
+
+For a project whose work is described in Spec Kit folders in the repository, set:
 
 ```yaml
 project:
@@ -102,7 +115,7 @@ project:
 ```
 
 Then `/coordinate start 004-billing` (or a unique alias such as `004` or `billing`) runs that spec:
-no Linear connection is needed, `specify` is skipped, existing `plan.md`/`tasks.md` are reused, and
+no ticket service connection is needed, `specify` is skipped, existing `plan.md`/`tasks.md` are reused, and
 nothing is written back to the spec. The spec must be committed on the base branch.
 
 ## Greptile: on the PR or local

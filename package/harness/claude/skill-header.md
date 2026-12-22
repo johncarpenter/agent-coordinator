@@ -1,6 +1,6 @@
 ---
 name: coordinate
-description: Drive a Linear ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge and deployment with explicit human gates. Usage /coordinate start|status|resume|stop <ticket-id>.
+description: Drive a Linear or Jira ticket through Spec Kit, implementation, verification, Greptile/PR review, CI, merge and deployment with explicit human gates. Usage /coordinate start|status|resume|stop <ticket-id>.
 argument-hint: "start|status|resume|stop <ticket-id> [decision or reason]"
 disable-model-invocation: true
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/coord" *)
